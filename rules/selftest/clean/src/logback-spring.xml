@@ -1,0 +1,9 @@
+<configuration xmlns="http://ch.qos.logback/xml/ns/logback"
+               xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+               xsi:schemaLocation="http://ch.qos.logback/xml/ns/logback http://logback.qos.ch/xml/ns/logback/logback.xsd">
+    <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_PATH}/app.log</file>
+        <encoder><pattern>%d %-5level %logger - %msg%n</pattern></encoder>
+    </appender>
+    <root level="INFO"><appender-ref ref="FILE"/></root>
+</configuration>

@@ -1,0 +1,1 @@
+<select id="find">SELECT * FROM users WHERE name = '${name}'</select>

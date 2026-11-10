@@ -1,0 +1,1 @@
+GRANT ALL PRIVILEGES ON *.* TO 'app'@'%' IDENTIFIED BY 'admin1234';

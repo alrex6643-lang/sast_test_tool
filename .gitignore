@@ -1,0 +1,21 @@
+# 소스코드와 md 파일만 관리 — 빌드·환경·데이터·배포물 제외
+.venv/
+offline_packages/
+build/
+dist/
+backup/
+data/
+data_server/
+배포판_*/
+*.zip
+*.exe
+*.msi
+__pycache__/
+*.pyc
+*.log
+*.db
+*.sqlite*
+*.docx
+*.pdf
+*.pptx
+*.xlsx

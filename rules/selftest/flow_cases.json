@@ -1,0 +1,131 @@
+[
+ {
+  "lang": "java",
+  "sink": 4,
+  "expect": "TAINTED",
+  "title": "요청 파라미터 → 변수 결합 → executeQuery",
+  "code": "public void login(HttpServletRequest request) throws Exception {\n    String id = request.getParameter(\"id\");\n    String sql = \"SELECT * FROM users WHERE id='\" + id + \"'\";\n    stmt.executeQuery(sql);\n}"
+ },
+ {
+  "lang": "java",
+  "sink": 4,
+  "expect": "CLEAN",
+  "title": "리터럴로만 만든 질의는 안전",
+  "code": "public void load() throws Exception {\n    String table = \"users\";\n    String sql = \"SELECT * FROM \" + table;\n    stmt.executeQuery(sql);\n}"
+ },
+ {
+  "lang": "java",
+  "sink": 2,
+  "expect": "UNKNOWN",
+  "title": "필드 값은 출처 불명",
+  "code": "public void load() throws Exception {\n    stmt.executeQuery(\"SELECT * FROM \" + this.table);\n}"
+ },
+ {
+  "lang": "java",
+  "sink": 2,
+  "expect": "PARAM",
+  "title": "일반 메소드 매개변수는 호출자 확인",
+  "code": "public void run(String cmd) throws Exception {\n    Runtime.getRuntime().exec(cmd);\n}"
+ },
+ {
+  "lang": "java",
+  "sink": 3,
+  "expect": "TAINTED",
+  "title": "컨트롤러 매개변수는 외부 입력",
+  "code": "@GetMapping(\"/run\")\npublic void run(@RequestParam String cmd) throws Exception {\n    Runtime.getRuntime().exec(cmd);\n}"
+ },
+ {
+  "lang": "java",
+  "sink": 2,
+  "expect": "LITERAL",
+  "title": "고정 명령은 안전",
+  "code": "public void run() throws Exception {\n    Runtime.getRuntime().exec(\"ls -la\");\n}"
+ },
+ {
+  "lang": "java",
+  "sink": 3,
+  "expect": "CLEAN",
+  "title": "정수 변환(정화)을 거친 값",
+  "code": "public void run(HttpServletRequest request) throws Exception {\n    int n = Integer.parseInt(request.getParameter(\"n\"));\n    stmt.executeQuery(\"SELECT * FROM t LIMIT \" + n);\n}"
+ },
+ {
+  "lang": "java",
+  "sink": 4,
+  "expect": "TAINTED",
+  "title": "StringBuilder.append 전파",
+  "code": "public void run(HttpServletRequest request) throws Exception {\n    StringBuilder sb = new StringBuilder(\"SELECT * FROM t WHERE \");\n    sb.append(request.getParameter(\"w\"));\n    stmt.executeQuery(sb.toString());\n}"
+ },
+ {
+  "lang": "java",
+  "sink": 3,
+  "expect": "TAINTED",
+  "title": "여러 줄에 걸친 호출",
+  "code": "public void login(HttpServletRequest request) throws Exception {\n    String id = request.getParameter(\"id\");\n    stmt.executeQuery(\n        \"SELECT * FROM users WHERE id='\" + id + \"'\");\n}"
+ },
+ {
+  "lang": "python",
+  "sink": 3,
+  "expect": "TAINTED",
+  "title": "Flask 요청값 → % 포매팅",
+  "code": "def view(request):\n    uid = request.args.get(\"id\")\n    cur.execute(\"SELECT * FROM u WHERE id=%s\" % uid)"
+ },
+ {
+  "lang": "python",
+  "sink": 3,
+  "expect": "CLEAN",
+  "title": "f-string 안 리터럴 변수",
+  "code": "def view():\n    tbl = \"users\"\n    cur.execute(f\"SELECT * FROM {tbl}\")"
+ },
+ {
+  "lang": "python",
+  "sink": 3,
+  "expect": "CLEAN",
+  "title": "고정 명령 변수 (shell=True 키워드 인자 무시)",
+  "code": "def run():\n    cmd = \"ls\"\n    subprocess.run(cmd, shell=True)"
+ },
+ {
+  "lang": "python",
+  "sink": 4,
+  "expect": "TAINTED",
+  "title": "라우트 함수 매개변수 → 결합",
+  "code": "@app.route('/r')\ndef run(name):\n    cmd = \"ls \" + name\n    subprocess.run(cmd, shell=True)"
+ },
+ {
+  "lang": "python",
+  "sink": 4,
+  "expect": "CLEAN",
+  "title": "shlex.quote 정화",
+  "code": "@app.route('/r')\ndef run(name):\n    safe = shlex.quote(name)\n    subprocess.run(\"ls \" + safe, shell=True)"
+ },
+ {
+  "lang": "javascript",
+  "sink": 3,
+  "start": 5,
+  "expect": "TAINTED",
+  "title": "req.query → innerHTML",
+  "code": "app.get('/x', (req, res) => {\n  const q = req.query.q;\n  el.innerHTML = q;\n});"
+ },
+ {
+  "lang": "javascript",
+  "sink": 2,
+  "start": 5,
+  "expect": "LITERAL",
+  "title": "고정 HTML 대입",
+  "code": "function f() {\n  el.innerHTML = \"<b>hi</b>\";\n}"
+ },
+ {
+  "lang": "javascript",
+  "sink": 3,
+  "start": 7,
+  "expect": "PARAM",
+  "title": "for-of 로 전파된 매개변수",
+  "code": "function f(items) {\n  for (const it of items) {\n    el.innerHTML = it.name;\n  }\n}"
+ },
+ {
+  "lang": "java",
+  "sink": 1,
+  "expect": "NOCONTEXT",
+  "title": "메소드 없는 조각은 규칙 기본값",
+  "code": "stmt.executeQuery(\"SELECT * FROM users WHERE id='\" + id + \"'\");"
+ }
+]

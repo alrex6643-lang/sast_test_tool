@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="sample.UserMapper">
+    <select id="find" parameterType="string" resultType="User">
+        SELECT * FROM users WHERE name = #{name}
+    </select>
+    <update id="touch">
+        UPDATE users SET last_login = NOW() WHERE id = #{id}
+    </update>
+</mapper>
