@@ -14,6 +14,7 @@ v6 까지 쓰던 문서 생성기(Node docx 스크립트)가 개발 환경과 �
 from __future__ import annotations
 
 import argparse
+from typing import Optional
 import copy
 import sys
 from pathlib import Path
@@ -187,21 +188,79 @@ def _find_par(doc, startswith: str, heading_only: bool = True):
     return None
 
 
+def _row_formatted(tr) -> bool:
+    """원래 문서의 표 행인가(칸 테두리 · 바탕색이 있다) — python-docx 의 add_row 로 만든 맨 행과 구분."""
+    tc = tr.find(_W + "tc")
+    pr = tc.find(_W + "tcPr") if tc is not None else None
+    return pr is not None and (pr.find(_W + "tcBorders") is not None or pr.find(_W + "shd") is not None)
+
+
+def _template_row(table):
+    """본보기로 쓸 본문 행(아래에서부터 찾은 '서식 있는' 행). 머리 행은 쓰지 않는다."""
+    rows = table._tbl.findall(_W + "tr")
+    for tr in reversed(rows[1:]):
+        if _row_formatted(tr):
+            return tr
+    return None
+
+
+def _clone_row(tmpl_tr, values):
+    """본보기 행을 그대로 본떠(테두리 · 여백 · 글꼴) 글자만 바꾼 새 행."""
+    from docx.oxml import OxmlElement
+    tr = copy.deepcopy(tmpl_tr)
+    for tc, v in zip(tr.findall(_W + "tc"), values):
+        pars = tc.findall(_W + "p")
+        for extra in pars[1:]:
+            tc.remove(extra)
+        par = pars[0]
+        runs = par.findall(_W + "r")
+        for extra in runs[1:]:
+            par.remove(extra)
+        if runs:
+            run = runs[0]
+            for child in list(run):
+                if not child.tag.endswith("}rPr"):
+                    run.remove(child)
+        else:
+            run = OxmlElement("w:r")
+            par.append(run)
+        t = OxmlElement("w:t")
+        t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        t.text = str(v)
+        run.append(t)
+    return tr
+
+
 def _add_table_row(table, values):
     if any(r.cells[0].text.strip() == str(values[0]).strip() for r in table.rows):
         return None                                   # 같은 판을 두 번 실행해도 행이 겹치지 않게
+    tmpl = _template_row(table)
+    if tmpl is not None:                              # 원래 행의 서식을 그대로(테두리 · 여백 · 글꼴)
+        tr = _clone_row(tmpl, values)
+        table._tbl.findall(_W + "tr")[-1].addnext(tr)
+        return tr
     row = table.add_row()
     for c, v in zip(row.cells, values):
         c.text = ""
         c.paragraphs[0].add_run(v)
-        # 글자 크기는 윗줄을 따른다
-        try:
-            prev = table.rows[-2].cells[0].paragraphs[0].runs[0].font.size
-            if prev:
-                c.paragraphs[0].runs[0].font.size = prev
-        except (IndexError, AttributeError):
-            pass
     return row
+
+
+def _fix_plain_rows(doc) -> int:
+    """이전 판에서 서식 없이 덧붙은 표 행(테두리가 굵고 글꼴이 다른 행)을 원래 행 서식으로 다시 만든다."""
+    n = 0
+    for t in doc.tables:
+        tmpl = _template_row(t)
+        if tmpl is None:
+            continue
+        for row in list(t.rows)[1:]:
+            if _row_formatted(row._tr):
+                continue
+            new = _clone_row(tmpl, [c.text.strip() for c in row.cells])
+            row._tr.addnext(new)
+            row._tr.getparent().remove(row._tr)
+            n += 1
+    return n
 
 
 # ------------------------------------------------------------------ contents (v7.0.1)
@@ -286,6 +345,86 @@ GUIDE_SEC_702 = [
     ("p", "서버 PC 의 브라우저에서 http://localhost:8443/login → [관리자 계정·비밀번호를 잊었나요?] → [복구 코드 만들기] → data_server\\관리자복구코드.txt 를 열어 코드와 아이디 확인 → 새 비밀번호 입력. 데이터는 그대로 유지됩니다. 자세한 내용은 서버 사용 설명서 3-1."),
 ]
 
+# ------------------------------------------------------------------ contents (v7.0.3) — 빌드 오류(G12 · 사본 파일) 재발 방지 · 매뉴얼 누락 보완
+SPEC_HIST_ROW_703 = ("3.0", V7_DATE, "v7.0.3 반영 — 3-2 빌드 2단계(사본·제품 외 파일 자동 정리 · 매뉴얼 PDF 확인) · 부록 C(_docs_update.py --pdf · GitHub올리기.bat) · 부록 D 7.0.3 · 차례 자동 갱신")
+VER_HIST_ROW_703 = ("7.0.3", V7_DATE,
+                    "① 배포판 빌드 오류 수정: 프로그램 폴더에 생긴 사본(GitHub올리기-1.bat)의 메일 주소 때문에 품질 게이트 G12 가 실패 → 빌드 2단계에서 사본(이름-1 · 이름 (1) · - 복사본 · .bak)과 맨 위 폴더의 제품 외 파일 중 개인정보 검사에 걸리는 것을 backup\\_이전빌드_삭제가능\\사본_자동정리\\ 로 자동 이동(삭제하지 않음) · 게이트 실패 안내 보강. "
+                    "② 배포판 매뉴얼 보완: PDF 3종의 차례(2쪽)가 비어 있던 결함 수정(변환 때 차례 갱신) · 서버 설명서(메뉴 표 12 AI 연동 · 최신 지표 확인·적용 패널과 그림 · 설정 표 · API 표 · 문제 해결) · 클라이언트 설명서(AI 도우미 문제 해결 · 지키는 것) · 설치 가이드(admin 비밀번호 분실 조치가 옛 내용 → 복구 절차 · 배포판 만들기 · 운영 체크리스트). "
+                    "③ 빌드 2단계에 매뉴얼 PDF 확인(필수 3종 · 차례 · 판) 추가 · 클라이언트 도움말의 자체검증 항목 수 198 로 정정.",
+                    "게이트 12/12 · selfaudit · 사본 파일을 일부러 넣은 리허설 빌드 통과 · 매뉴얼 PDF 차례 확인 · PC 검증")
+_MENU_H = ("메뉴", "하는 일", "누가")
+_SET_H = ("설정", "뜻", "기본")
+_API_H = ("요청", "설명", "인증")
+_FAQ_H = ("증상", "원인 · 조치")
+MANUAL_SERVER_OPS_703 = {
+    "rows": [
+        (_MENU_H, ("12 AI 연동", "클로드 · GPT · 제미나이 · 그록의 API 키 · 모델 등록 · [연결 확인] · 사용 켬/끔 · 클라이언트 허용 · 오른쪽 확장 봇창(기본 꺼짐 · 직접 적은 질문만 전송)", "봇창은 모두 · 키와 설정은 admin")),
+        (_SET_H, ("지표 갱신 출처 URL", "사내 배포 서버 주소(latest.json 과 지표패키지 ZIP) — [⟳ 최신 지표 확인·적용] 이 여기와 rules\\packages 폴더를 확인", "(없음)")),
+        (_SET_H, ("접속 허용 범위", "사설망(사내 LAN) 밖 주소의 접속을 허용할지 — 바꾸면 이용 이력에 기록", "사설망 전용")),
+        (_SET_H, ("등록 정책", "자동 승인(등록키만 맞으면 바로 사용) ↔ 승인제(관리자가 [승인]) — [2 클라이언트] 화면에서 바꿈", "자동 승인")),
+        (_SET_H, ("AI 연동", "사용 켬/끔 · 기본 제공사 · 클라이언트 허용 — [12 AI 연동] 화면에서 바꿈(키는 서버에만 보관)", "꺼짐")),
+        (_API_H, ("POST /api/v1/event", "점검 시작 · 완료 알림(관리자 화면 오른쪽 위 알림용 · 저장하지 않음)", "토큰")),
+        (_API_H, ("GET /api/v1/ai/status (v7.0)", "AI 도우미 사용 가능 여부 · 제공사 · 모델 목록(키는 내려가지 않음)", "토큰 · 승인 상태")),
+        (_API_H, ("POST /api/v1/ai/chat (v7.0)", "질문을 서버가 제공사에 대신 질의(서버에서 '클라이언트 허용' 일 때만 · 이용 이력 기록)", "토큰 · 승인 상태")),
+    ],
+    "cell_append": [
+        (_MENU_H, "7 지표 관리", 1, " · 프로필·룰셋(켬/끔 · 가이드형 · 스패로우형 · 변경 이력) · [⟳ 최신 지표 확인·적용]"),
+    ],
+    "after": [
+        ("그림 13. 지표 관리", [
+            ("p", "(v7.0) 맨 위 남색 패널의 큰 단추 [⟳ 최신 지표 확인·적용] 을 누르면 사내 갱신 출처(설정의 '지표 갱신 출처 URL')와 서버의 rules\\packages 폴더를 다시 확인하고, 새 버전이 있으면 바로 내려받아 '새 지표 검토' 작업으로 넘깁니다. 검토 결과(① 읽기 ② 갱신안 ③ 9단계 검증)를 보고 [④ 갱신 적용](admin) 을 눌러야 반영됩니다. 패널에는 현재 지표 버전 · 규칙 수 · 마지막 확인 시각이 보이고 새 버전이 있으면 '새 지표 있음' 배지가 깜빡입니다. 아래 작은 단추로 [지표 패키지 직접 올리기] · [갱신 출처(URL·폴더) 설정] 으로 바로 갈 수 있습니다."),
+            ("img", (IMG / "v7_rules_update.png", "그림 13-0. (v7.0) [⟳ 최신 지표 확인·적용] 패널 — 현재 지표 · 마지막 확인 · 새 버전 배지")),
+        ]),
+        ("클라이언트가 등록되지 않으면", [
+            ("p", "admin 비밀번호(아이디)를 잊었으면: 3-1 의 순서대로 서버 PC 에서 복구 코드로 새 비밀번호를 정합니다(점검 결과 · 설정 · 이력은 그대로). data_server 폴더를 지울 필요가 없습니다."),
+            ("p", "AI 도우미가 답하지 않으면: [12 AI 연동] 의 [연결 확인] 결과 · 서버 PC 의 인터넷(또는 사내 프록시) · API 키 만료 · 분당 20회 제한을 확인합니다. 폐쇄망에서는 연결 실패가 정상이며 점검 기능에는 영향이 없습니다."),
+            ("p", "지표를 바꿨는데 점검에 반영되지 않으면: [7 지표 관리 → 프로필 · 룰셋 구성] 에서 어떤 프로필이 [켬] 인지 확인합니다(켠 프로필들의 규칙 합집합이 서버 점검 기본값). 클라이언트 PC 는 [서버 지표 동기화] 를 해야 새 지표를 받습니다."),
+        ]),
+    ],
+}
+MANUAL_CLIENT_OPS_703 = {
+    "rows": [
+        (_FAQ_H, ("AI 도우미를 쓸 수 없다고 나옴", "① [4 서버 연결] 에 '등록됨' 인지 ② 서버 관리자가 [12 AI 연동 → 클라이언트 허용] 을 켰는지 확인. 점검하는 동안에는 네트워크가 차단되어 쓸 수 없습니다(정상) — 점검이 끝난 뒤 다시 여세요.")),
+        (_FAQ_H, ("서버 지표와 다르다는 노란 안내", "[4 서버 연결 → 서버 지표 동기화] 를 누릅니다. 자체검증(198항목)을 통과해야 적용되고 이전 지표는 자동 백업됩니다.")),
+    ],
+    "after": [
+        ("지표 · 소스는 자체 저작물", [
+            ("p", "AI 도우미(v7.0)는 서버를 거쳐서만 질의합니다. 보내는 것은 직접 적은 질문뿐이며 점검 결과 · 소스 코드는 보내지 않고, 점검 중에는 차단됩니다. 서버 관리자가 허용하지 않으면 쓸 수 없습니다."),
+        ]),
+    ],
+    "replace": [("· [사용 설명서] · [저장 폴더 열기]", "· [🤖 AI 도우미](v7.0) · [사용 설명서] · [저장 폴더 열기]"),
+                ("자체검증(197항목)", "자체검증(198항목)")],
+}
+GUIDE_OPS_703 = {
+    "cell_set": [
+        (_FAQ_H, "admin 비밀번호를 잊음", 1, "서버 PC 의 브라우저에서 http://localhost:8443/login → [관리자 계정·비밀번호를 잊었나요?] → [복구 코드 만들기] → data_server\\관리자복구코드.txt 의 코드와 아이디로 새 비밀번호를 정합니다(데이터는 그대로 · 2-4 참조). 다른 admin 계정이 있으면 [9 계정·권한] 에서 초기화해도 됩니다. data_server 폴더를 지울 필요가 없습니다."),
+    ],
+    "rows": [
+        (_FAQ_H, ("AI 도우미가 답하지 않음", "[12 AI 연동] 의 [연결 확인] · 서버 PC 의 인터넷/프록시 · 키 만료를 확인. 폐쇄망이면 실패가 정상이며 켜지 않아도 점검 기능은 모두 동작합니다(2-3 참조).")),
+        (("언제", "할 일"), ("배포판을 다시 만들 때", "전체배포판만들기.bat — 2단계에서 사본 파일 정리와 매뉴얼 PDF 확인이 자동으로 돕니다. 멈추면 창의 [오류] 줄과 build\\빌드_오류.txt 를 확인")),
+    ],
+    "after": [
+        ("소스 상태로 바로 쓰려면", [
+            ("p", "(v7.0.3) 빌드 2단계에서 프로그램 폴더를 먼저 정리합니다 — 내려받기 · 복사로 생긴 사본(이름-1 · 이름 (1) · - 복사본 · .bak)과, 맨 위 폴더에 둔 제품 외 파일 중 개인정보 검사에 걸리는 것을 backup\\_이전빌드_삭제가능\\사본_자동정리\\ 로 옮깁니다(삭제하지 않으므로 필요하면 되돌릴 수 있음). 이어서 배포판에 들어갈 매뉴얼 PDF 가 3종 모두 있는지 · 차례가 비어 있지 않은지 · 현재 판인지 확인합니다."),
+            ("p", "빌드가 멈추면: 창의 [오류] 줄과 build\\빌드로그.txt(자동으로 열림) · build\\빌드_오류.txt 를 봅니다. 품질 게이트 G12(개인정보·비밀)가 가리키는 파일이 제품 파일이면 그 줄을 고치고, 메모 같은 파일이면 프로그램 폴더 밖으로 옮긴 뒤 다시 실행합니다. 매뉴얼에 [경고] 가 나오면 매뉴얼 PDF 를 다시 만들어야 합니다(_docs_update.py --pdf-only)."),
+        ]),
+    ],
+    "replace": [
+        ("(서버 배포판 산출물\\ 에도 포함)", "(발표자료 · 정의서 · DOCX 원본은 배포판에 넣지 않습니다)"),
+        ("[7 지표 관리 → 최신 지침 온라인 확인] (인터넷 PC)", "[7 지표 관리 → ⟳ 최신 지표 확인·적용](사내 갱신 출처 · rules\\packages) 또는 [최신 지침 온라인 확인](인터넷 PC)"),
+    ],
+}
+SPEC_OPS_703 = {
+    "cell_append": [
+        (("단계", "내용"), "2 소스 사전 검증", 1, " · (v7.0.3) 맨 먼저 tidy_stray_files(): 제품 파일의 사본(이름-1 · 이름 (1) · - 복사본 · .bak/.old)과 맨 위 폴더의 제품 외 파일 중 self_audit_pii 에 걸리는 것을 backup\\_이전빌드_삭제가능\\사본_자동정리\\ 로 이동(삭제 안 함) → check_manuals(): 매뉴얼 PDF 필수 3종 · 차례(2쪽) · 판 확인(경고)"),
+        (("단계", "내용"), "3 품질 게이트", 1, " · (v7.0.3) 실패 안내에 G12 조치 방법 표기"),
+    ],
+    "rows": [
+        (("파일 / 명령", "역할"), ("_docs_update.py --from A --to B [--pdf] / --pdf-only", "정의서 · 매뉴얼 · 발표자료를 제자리에서 다음 판으로 갱신(절 · 표 행 · 칸 · 문단) + 매뉴얼 DOCX → PDF(차례 갱신 · LibreOffice 필요 · 개발 환경) — v7.0.1 · v7.0.3")),
+        (("파일 / 명령", "역할"), ("GitHub올리기.bat + sast_test_tool_v버전.bundle", "git 번들을 GitHub 저장소 main 에 올림(커밋 메시지 입력 · 로그 파일 · 강제 푸시 없음) — v7.0.2")),
+    ],
+}
+
 # 버전별 갱신 내용. spec_sections · manual 항목은 (기준 제목의 앞부분, 끼울 내용, 제목 수준) — 기준 제목 '앞' 에 끼운다.
 RELEASES = {
     "7.0.1": {
@@ -313,7 +452,166 @@ RELEASES = {
         "manual_client": [], "guide": [("3. 클라이언트 설치", GUIDE_SEC_702, 2)],
         "slide": None,
     },
+    "7.0.3": {
+        "spec_hist": SPEC_HIST_ROW_703, "ver_hist": VER_HIST_ROW_703,
+        "spec_sections": [], "spec_heading_edits": [], "api_rows": [], "spec_ops": SPEC_OPS_703,
+        "manual_server": [], "manual_server_after": [], "manual_server_ops": MANUAL_SERVER_OPS_703,
+        "manual_client": [], "manual_client_ops": MANUAL_CLIENT_OPS_703,
+        "guide": [], "guide_ops": GUIDE_OPS_703,
+        "slide": None,
+    },
 }
+
+
+# ------------------------------------------------------------------ 문서 부분 수정(표 행 · 칸 · 문단 뒤 끼우기 · 글자 바꾸기) — v7.0.3
+def _find_table(doc, header):
+    for t in doc.tables:
+        if [c.text.strip() for c in t.rows[0].cells][:len(header)] == list(header):
+            return t
+    return None
+
+
+def _find_row(table, first_cell_prefix: str):
+    for r in table.rows[1:]:
+        if r.cells[0].text.strip().startswith(first_cell_prefix):
+            return r
+    return None
+
+
+def _find_header_row(doc, header, first_cell_prefix: str):
+    """표머리가 같은 표가 여럿이어도(예: '단계 | 내용') 그 행이 있는 표에서 찾는다."""
+    for t in doc.tables:
+        if [c.text.strip() for c in t.rows[0].cells][:len(header)] == list(header):
+            r = _find_row(t, first_cell_prefix)
+            if r is not None:
+                return r
+    return None
+
+
+def _set_cell(cell, text: str) -> None:
+    """칸의 글자만 바꾼다(첫 런의 글꼴 · 크기는 그대로)."""
+    par = cell.paragraphs[0]
+    for extra in cell.paragraphs[1:]:
+        extra._p.getparent().remove(extra._p)
+    if par.runs:
+        par.runs[0].text = text
+        for r in par.runs[1:]:
+            r.text = ""
+    else:
+        par.add_run(text)
+
+
+def _apply_ops(doc, ops: dict, style_h=None) -> int:
+    """ops = {rows:[(표머리, 값들)], cell_set:[(표머리, 행머리, 열, 글)], cell_append:[(표머리, 행머리, 열, 덧붙일 글)],
+              after:[(기준 문단 앞부분, [항목…])], replace:[(옛 글, 새 글)]} — 모두 두 번 실행해도 겹치지 않는다."""
+    n = 0
+    for header, values in ops.get("rows", []):
+        t = _find_table(doc, header)
+        if t is None:
+            print(f"   [경고] 표 없음: {header}")
+        elif _add_table_row(t, values) is not None:
+            n += 1
+    for header, row_prefix, col, text in ops.get("cell_set", []):
+        r = _find_header_row(doc, header, row_prefix)
+        if r is None:
+            print(f"   [경고] 표 행 없음: {row_prefix}")
+        elif r.cells[col].text.strip() != text:
+            _set_cell(r.cells[col], text)
+            n += 1
+    for header, row_prefix, col, text in ops.get("cell_append", []):
+        r = _find_header_row(doc, header, row_prefix)
+        if r is None:
+            print(f"   [경고] 표 행 없음: {row_prefix}")
+        elif text not in r.cells[col].text:
+            _set_cell(r.cells[col], r.cells[col].text.strip() + text)
+            n += 1
+    whole = "\n".join(p_.text for p_ in doc.paragraphs)
+    for anchor_text, items in ops.get("after", []):
+        first = next((v if k != "img" else v[1] for k, v in items), "")
+        if first[:24] and first[:24] in whole:
+            continue
+        p_ = _find_par(doc, anchor_text, heading_only=False)
+        if p_ is None:
+            print(f"   [경고] 기준 문단 없음: {anchor_text}")
+            continue
+        _insert_after(doc, p_, items, style_h)
+        n += 1
+    if ops.get("replace"):
+        whole = "\n".join(p_.text for p_ in doc.paragraphs) + "\n" + "\n".join(c.text for t in doc.tables for r in t.rows for c in r.cells)
+        pairs = [(old, new) for old, new in ops["replace"] if not (old in new and new in whole)]      # 새 글이 옛 글을 품고 있으면 두 번 바꾸지 않는다
+        n += _replace_everywhere(doc, pairs) if pairs else 0
+    return n
+
+
+def _set_update_fields(doc) -> None:
+    """Word 로 열 때 차례(목차) · 쪽 번호 필드를 새로 고치게 한다 — 절을 끼워 넣은 뒤 차례가 옛 상태로 남지 않게."""
+    from docx.oxml import OxmlElement
+    st = doc.settings.element
+    if st.find(_W + "updateFields") is None:
+        el = OxmlElement("w:updateFields")
+        el.set(_W + "val", "true")
+        st.append(el)
+
+
+def to_pdf(files, outdir=None) -> int:
+    """DOCX → PDF. LibreOffice 를 화면 없이 띄워 '차례(목차)를 갱신한 뒤' 내보낸다(그냥 변환하면 차례 쪽이 비어 나온다 — v7.0.2 까지의 결함).
+    개발 환경 전용(LibreOffice + python uno 필요). 없으면 안내만 하고 1 을 돌려준다."""
+    import subprocess
+    import time
+    import uuid
+    try:
+        import uno
+        from com.sun.star.beans import PropertyValue
+        from com.sun.star.connection import NoConnectException
+        from com.sun.star.lang import DisposedException
+    except ImportError:
+        print("   [안내] LibreOffice(python uno)가 없어 PDF 로 바꾸지 못했습니다 — Word 에서 차례를 갱신(F9)한 뒤 PDF 로 저장하세요.")
+        return 1
+
+    def pv(name, value):
+        v = PropertyValue()
+        v.Name, v.Value = name, value
+        return v
+
+    pipe = "sc" + uuid.uuid4().hex[:10]
+    proc = subprocess.Popen(["soffice", "--headless", "--invisible", "--norestore", "--nologo", f"--accept=pipe,name={pipe};urp;"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        local = uno.getComponentContext()
+        resolver = local.ServiceManager.createInstanceWithContext("com.sun.star.bridge.UnoUrlResolver", local)
+        ctx = None
+        for _ in range(80):
+            try:
+                ctx = resolver.resolve(f"uno:pipe,name={pipe};urp;StarOffice.ComponentContext")
+                break
+            except NoConnectException:                            # 아직 뜨는 중
+                time.sleep(0.5)
+        if ctx is None:
+            print("   [오류] LibreOffice 에 연결하지 못했습니다.")
+            return 1
+        desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+        for f in files:
+            f = Path(f).resolve()
+            out = (Path(outdir).resolve() if outdir else f.parent) / (f.stem + ".pdf")
+            doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(str(f)), "_blank", 0, (pv("Hidden", True),))
+            idx = doc.getDocumentIndexes()
+            n_idx = idx.getCount()
+            for _ in range(2):                                    # 차례 길이에 따라 쪽이 밀릴 수 있어 두 번
+                for i in range(n_idx):
+                    idx.getByIndex(i).update()
+            doc.storeToURL(uno.systemPathToFileUrl(str(out)), (pv("FilterName", "writer_pdf_Export"),))
+            doc.close(True)
+            print(f"  PDF 변환: {out.name} (차례 {n_idx}개 갱신)")
+        try:
+            desktop.terminate()
+        except DisposedException:                                 # 종료하면서 연결이 끊기는 것은 정상
+            print("  (LibreOffice 종료)")
+    finally:
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    return 0
 
 
 # ------------------------------------------------------------------ main
@@ -383,6 +681,90 @@ def _repair_order(doc, sections) -> int:
     return moved
 
 
+def _heading_style_id(doc, level: int) -> Optional[str]:
+    """그 수준 제목의 스타일 id — 문서에서 실제로 쓰는 것을 우선(Word 가 저장한 문서는 id 가 '1' · '2' 처럼 다르다)."""
+    for p_ in doc.paragraphs:
+        if p_.style is not None and p_.style.name == f"Heading {level}":
+            return p_.style.style_id
+    for st in doc.styles.element.iter(_W + "style"):
+        if st.get(_W + "styleId") == f"Heading{level}":
+            return f"Heading{level}"
+    return None
+
+
+def _normalize_inserted(doc, sections, default_level: int = 2) -> int:
+    """끼워 넣은 절의 서식을 문서의 원래 절과 같게 맞춘다 — 제목은 같은 수준 원래 제목의 문단 서식(쪽 나눔 · 간격)을,
+    본문은 가까운 본문 문단 서식을 따른다. v7.0.1 에서 목록 문단을 본떠 제목·본문에 번호(목록)가 붙던 것을 바로잡는다."""
+    from docx.oxml import OxmlElement
+    titles = set()
+    for sec in sections:
+        titles |= {v for k, v in sec[1] if k == "h"}
+    ref = {}                                                      # 수준 → 원래 제목의 pPr
+    for p_ in doc.paragraphs:
+        if p_.style is None or not p_.style.name.startswith("Heading ") or p_.text.strip() in titles:
+            continue
+        lv = p_.style.name[-1]
+        ppr = p_._p.find(_W + "pPr")
+        if lv.isdigit() and int(lv) not in ref and ppr is not None and ppr.find(_W + "numPr") is None:
+            ref[int(lv)] = ppr
+    img_ref = cap_ref = None
+    for el in doc.element.body.iter(_W + "p"):
+        ppr = el.find(_W + "pPr")
+        if ppr is None or ppr.find(_W + "pStyle") is not None or ppr.find(_W + "jc") is None:
+            continue
+        text = "".join(t.text or "" for t in el.iter(_W + "t")).strip()
+        if img_ref is None and el.find(".//" + _W + "drawing") is not None:
+            img_ref = ppr
+        elif cap_ref is None and text.startswith("그림 ") and el.find(".//" + _W + "drawing") is None:
+            cap_ref = ppr
+    n = 0
+    for sec in sections:
+        items = sec[1]
+        level = sec[2] if len(sec) > 2 else default_level
+        title = next((v for k, v in items if k == "h"), None)
+        hp = _find_par(doc, title) if title else None
+        if hp is None:
+            continue
+        sid = _heading_style_id(doc, level) or _heading_style_id(doc, 1)
+        old = hp._p.find(_W + "pPr")
+        if old is not None:
+            hp._p.remove(old)
+        if level in ref:
+            new = copy.deepcopy(ref[level])
+        else:                                                     # 그 수준 제목이 문서에 없으면 작은 제목 간격만
+            new = OxmlElement("w:pPr")
+            sp = OxmlElement("w:spacing")
+            sp.set(_W + "before", "280")
+            sp.set(_W + "after", "140")
+            new.append(sp)
+        st = new.find(_W + "pStyle")
+        if st is None:
+            st = OxmlElement("w:pStyle")
+            new.insert(0, st)
+        if sid:
+            st.set(_W + "val", sid)
+        if level > 1:                                             # 작은 제목은 쪽을 나누지 않는다
+            for br in new.findall(_W + "pageBreakBefore"):
+                new.remove(br)
+        hp._p.insert(0, new)
+        body = _body_ppr(hp._p.getprevious()) if hp._p.getprevious() is not None else None
+        el = hp._p.getnext()
+        for kind, val in items[1:] if items and items[0][0] == "h" else items:
+            kinds = ["p"] if kind == "p" else (["img", "cap"] if (kind == "img" and Path(val[0]).is_file()) else [])
+            for k in kinds:
+                if el is None or not el.tag.endswith("}p"):
+                    break
+                want = body if k == "p" else (img_ref if k == "img" else (cap_ref if cap_ref is not None else body))
+                cur = el.find(_W + "pPr")
+                if cur is not None:
+                    el.remove(cur)
+                if want is not None:
+                    el.insert(0, copy.deepcopy(want))
+                el = el.getnext()
+        n += 1
+    return n
+
+
 def _earlier(v_to: str, key: str) -> list:
     """v_to 보다 앞선 판들의 절 목록 — 순서 바로잡기에 쓴다."""
     def tup(v):
@@ -433,14 +815,21 @@ def update_spec(src: Path, dst: Path, v_from: str, v_to: str, rel: dict) -> None
             print(f"   [경고] 정의서 기준 제목 없음: {prefix}")
             continue
         _insert_after(d, anchor, items, h2)
+    n += _apply_ops(d, rel.get("spec_ops", {}), h2)
+    _normalize_inserted(d, _earlier(v_to, "spec_sections") + rel.get("spec_sections", []))
+    _fix_plain_rows(d)
+    _set_update_fields(d)
     _save(d, dst)
     print(f"  정의서 갱신: {dst.name} (문자열 {n}곳 · 절 {len(rel.get('spec_sections', []))}개 · 순서 바로잡음 {fixed}개)")
 
 
-def _bump_manual(src: Path, dst: Path, v_from: str, v_to: str, sections, extra_after=None, earlier=()) -> None:
+def _bump_manual(src: Path, dst: Path, v_from: str, v_to: str, sections, extra_after=None, earlier=(), ops=None) -> None:
     from docx import Document
     d = Document(str(src))
+    keep = "(v\u2063"                                                           # '(v7.0.2)' 처럼 기능이 들어온 판을 적은 표시는 그대로 둔다
+    _replace_everywhere(d, [(f"(v{v_from}", keep)])
     n = _replace_everywhere(d, _ver_pairs(v_from, v_to))                         # 매뉴얼은 전부(설치 파일 이름 포함)
+    _replace_everywhere(d, [(keep, f"(v{v_from}")])
     fixed = _repair_order(d, earlier)
     h1 = _style(d, "Heading 1")
     h2 = _style(d, "Heading 2") or h1
@@ -457,8 +846,11 @@ def _bump_manual(src: Path, dst: Path, v_from: str, v_to: str, sections, extra_a
         p = _find_par(d, anchor_text, heading_only=False)
         if p is not None:
             _insert_after(d, p, [item], h2)
+    m = _apply_ops(d, ops or {}, h2)
+    _normalize_inserted(d, list(earlier) + list(sections))
+    _fix_plain_rows(d)
     _save(d, dst)
-    print(f"  매뉴얼 갱신: {dst.name} (문자열 {n}곳 · 절 {len(sections)}개 · 순서 바로잡음 {fixed}개)")
+    print(f"  매뉴얼 갱신: {dst.name} (문자열 {n}곳 · 절 {len(sections)}개 · 순서 바로잡음 {fixed}개 · 부분 수정 {m}곳)")
 
 
 def update_pptx(src: Path, dst: Path, v_from: str, v_to: str, slide) -> None:
@@ -510,7 +902,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--from", dest="v_from", required=True)
     ap.add_argument("--to", dest="v_to", required=True)
+    ap.add_argument("--pdf", action="store_true", help="갱신한 뒤 매뉴얼 DOCX 를 PDF 로 바꾼다(차례 갱신 · LibreOffice 필요)")
+    ap.add_argument("--pdf-only", action="store_true", help="문서는 건드리지 않고 매뉴얼 PDF 만 다시 만든다")
     a = ap.parse_args()
+    if a.pdf_only:
+        return to_pdf(sorted((ROOT / "매뉴얼").glob("*.docx")))
     rel = RELEASES.get(a.v_to)
     if rel is None:
         print(f"[오류] RELEASES 에 {a.v_to} 내용이 없습니다 — _docs_update.py 에 먼저 추가하세요.")
@@ -529,7 +925,7 @@ def main() -> int:
         sections = rel.get(key, [])
         src, dst = man / f"{stem}_v{mm_from}.docx", man / f"{stem}_v{mm_to}.docx"
         if src.is_file():
-            _bump_manual(src, dst, a.v_from, a.v_to, sections, after, _earlier(a.v_to, key))
+            _bump_manual(src, dst, a.v_from, a.v_to, sections, after, _earlier(a.v_to, key), rel.get(key + "_ops"))
             _retire(src, dst)
         else:
             print(f"   [경고] 원본 없음: {src.name}")
@@ -550,7 +946,9 @@ def main() -> int:
             _replace_everywhere(d, [(a.v_from, a.v_to)])
             _save(d, new)
         _retire(md, new)
-    print("완료 — 매뉴얼 PDF 는 DOCX 에서 다시 변환하세요(soffice --convert-to pdf).")
+    if a.pdf:
+        return to_pdf(sorted(man.glob("*.docx")))
+    print("완료 — 매뉴얼 PDF 는 --pdf 로 다시 만드세요(차례 갱신 포함).")
     return 0
 
 

@@ -280,10 +280,121 @@ def check_libs() -> None:
             log("    [경고] python-pptx 를 설치하지 못했습니다. 발표자료(PPTX)만 만들지 않고 나머지는 정상 진행합니다.")
 
 
+# 프로그램 폴더 맨 위에 있어야 하는 제품 파일(소스 · 배치 · 안내). 이 밖의 파일은 '제품 파일이 아닌 것'으로 본다.
+ROOT_PRODUCT = {
+    "_build_dist.py", "_docs_update.py", "_escape_check.py", "_setup_install.py", "_라이브러리확인.py", "_자동복구.py", "_초기화.py",
+    "run.py", "requirements.txt", "install.bat", "서버실행.bat", "클라이언트실행.bat", "전체배포판만들기.bat", "클라이언트배포판만들기.bat",
+    "GitHub올리기.bat", "사용설명서.md",
+}
+# 내려받기 · 복사로 생기는 사본 이름: 이름-1 · 이름 (1) · 이름 - 복사본 · 이름 - Copy · 이름_복사본 · 이름_사본 (같은 확장자의 원본이 옆에 있을 때만 사본으로 본다)
+_COPY_RX = re.compile(r"^(?P<stem>.+?)(?:-\d{1,2}| ?\(\d{1,2}\)| - 복사본(?: \(\d+\))?| - Copy(?: \(\d+\))?|_복사본|_사본)$", re.IGNORECASE)
+_COPY_EXTS = {".py", ".bat", ".md", ".txt", ".js", ".css", ".json", ".html", ".cfg", ".ini"}
+_BAK_EXTS = {".bak", ".old", ".orig"}
+STRAY_DIR = ROOT / "backup" / "_이전빌드_삭제가능" / "사본_자동정리"
+_STRAY_STAMP = time.strftime("%Y%m%d_%H%M%S")
+MANUAL_REQUIRED = ("설치_구동_가이드", "쉬운_사용설명서_서버", "쉬운_사용설명서_클라이언트")
+
+
+def _quarantine(p: Path, why: str) -> Optional[str]:
+    """제품에 속하지 않는 파일을 backup\\_이전빌드_삭제가능\\사본_자동정리\\ 로 옮긴다(지우지 않음). 옮긴 파일의 상대 경로를 돌려준다."""
+    rel = p.relative_to(ROOT)
+    dst = STRAY_DIR / _STRAY_STAMP / rel                          # 실행할 때마다 새 폴더 — 이전에 옮긴 것과 겹치지 않는다
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(p), str(dst))
+    except OSError as exc:
+        log(f"    [경고] {rel} 을(를) 옮기지 못했습니다({exc.__class__.__name__}) — 직접 지우거나 backup\\ 으로 옮긴 뒤 다시 실행하세요.")
+        return None
+    log(f"    정리 : {rel} → backup\\_이전빌드_삭제가능\\사본_자동정리\\  ({why})")
+    return rel.as_posix()
+
+
+def tidy_stray_files() -> List[str]:
+    """v7.0.3: 품질 게이트가 '제품 파일이 아닌 파일' 때문에 멈추지 않게 미리 정리한다(실제로 GitHub올리기-1.bat 사본의 메일 주소로 G12 가 실패했다).
+    ① 제품 파일의 사본(이름-1 · 이름 (1) · - 복사본 · .bak/.old)  ② 프로그램 폴더 맨 위의 제품 파일이 아닌 파일 중 개인정보·비밀 검사에 걸리는 것
+    → 모두 backup 으로 '옮긴다'(삭제하지 않음). 제품 파일 자체에 문제가 있으면 건드리지 않고 품질 게이트가 줄 번호와 함께 알려 준다."""
+    moved: List[str] = []
+    cands = [f for f in ROOT.iterdir() if f.is_file()]
+    for pkg in ("app", "server", "client", "installer"):
+        d = ROOT / pkg
+        if d.is_dir():
+            cands += [f for f in d.rglob("*") if f.is_file() and "__pycache__" not in f.parts]
+    for f in sorted(cands):
+        low = f.suffix.lower()
+        if low in _BAK_EXTS and f.with_suffix("").is_file():
+            r = _quarantine(f, "백업 사본")
+        elif low in _COPY_EXTS and (m := _COPY_RX.match(f.stem)) and f.with_name(m.group("stem") + f.suffix).is_file():
+            r = _quarantine(f, f"{m.group('stem')}{f.suffix} 의 사본")
+        else:
+            continue
+        if r:
+            moved.append(r)
+    try:                                                          # ② 맨 위 폴더의 제품 외 파일 중 개인정보·비밀이 든 것
+        import importlib
+        probs, _n = importlib.import_module("app.qualitygate").self_audit_pii(ROOT)
+    except Exception as exc:                                      # noqa: BLE001 - 사전 정리는 실패해도 빌드를 막지 않는다(게이트가 다시 검사)
+        log(f"    [안내] 개인정보 사전 확인을 건너뜁니다: {exc.__class__.__name__}")
+        probs = []
+    seen = set()
+    for line in probs:
+        rel = line.split(":", 1)[0]
+        if "/" in rel or rel in ROOT_PRODUCT or rel in seen:
+            continue
+        seen.add(rel)
+        f = ROOT / rel
+        if f.is_file():
+            r = _quarantine(f, "제품 파일이 아닌데 개인정보·비밀 검사에 걸림")
+            if r:
+                moved.append(r)
+    if moved:
+        log(f"    프로그램 폴더 정리 {len(moved)}개 — 필요하면 backup\\_이전빌드_삭제가능\\사본_자동정리\\ 에서 되돌리세요.")
+    else:
+        log("    프로그램 폴더 정리 : 사본 · 제품 외 파일 없음")
+    return moved
+
+
+def check_manuals(ver: str) -> List[str]:
+    """v7.0.3: 배포판에 들어갈 매뉴얼 PDF 가 빠짐없이 있는지 · 차례(목차)가 비어 있지 않은지 · 현재 판인지 확인한다(문제는 경고로 알린다)."""
+    mm = ".".join(ver.split(".")[:2])
+    man = ROOT / "매뉴얼"
+    warn: List[str] = []
+    pdfs = sorted(f for f in man.glob("*.pdf") if not f.name.startswith("~$")) if man.is_dir() else []
+    for stem in MANUAL_REQUIRED:
+        if not any(f.name.startswith(stem) and f"_v{mm}" in f.name for f in pdfs):
+            warn.append(f"{stem}_v{mm}.pdf 가 매뉴얼 폴더에 없습니다")
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        PdfReader = None                                          # type: ignore[assignment]
+    for f in pdfs:
+        if PdfReader is None or not f.name.startswith(MANUAL_REQUIRED):
+            continue
+        try:
+            rd = PdfReader(str(f))
+            pages = len(rd.pages)
+            toc = [ln for ln in (rd.pages[1].extract_text() or "").splitlines() if ln.strip()] if pages > 1 else []
+            first = (rd.pages[0].extract_text() or "")
+        except Exception as exc:                                  # noqa: BLE001 - 깨진 PDF 도 경고로
+            warn.append(f"{f.name} 을(를) 읽지 못했습니다({exc.__class__.__name__})")
+            continue
+        if sum(1 for ln in toc if re.search(r"\d\s*$", ln)) < 5:
+            warn.append(f"{f.name} 의 차례(2쪽)가 비어 있습니다 — 매뉴얼을 다시 만들어야 합니다(_docs_update.py --pdf)")
+        if ver not in first and f"v{mm}" not in first:
+            warn.append(f"{f.name} 표지에 현재 판(v{mm})이 보이지 않습니다")
+    if warn:
+        for w in warn:
+            log(f"    [경고] 매뉴얼 : {w}")
+    else:
+        log(f"    매뉴얼 확인 : PDF {len(pdfs)}개 · 필수 3종 있음 · " + ("차례 정상" if PdfReader is not None else "차례 확인 건너뜀(pypdf 없음)") + f" · v{mm}")
+    return warn
+
+
 def preflight_source() -> None:
     """배포판을 만들기 전에 소스 자체를 먼저 검증한다 — 문법·경고(SyntaxWarning 도 오류로) · 이스케이프 · 모듈 적재 · 서버 기동 · 화면 스모크
     · (v6.3) 콘솔 인코딩: 출력이 cp949 파이프로 갈 때도 죽지 않는지(EXE 검증 단계에서 실제로 났던 UnicodeEncodeError 재발 방지)."""
     step("소스 사전 검증 (문법·경고 0 · 이스케이프 · 모듈 적재 · 서버 기동 · 화면 스모크 · 콘솔 인코딩)")
+    tidy_stray_files()                                            # v7.0.3 사본 · 제품 외 파일 정리(게이트가 이런 파일 때문에 멈추지 않게)
+    check_manuals(app_version())                                  # v7.0.3 배포판에 들어갈 매뉴얼 PDF 확인(차례 · 판)
     code = (
         f"import compileall, sys, warnings, pathlib, os\nos.chdir({str(ROOT)!r})\n"
         "warnings.simplefilter('error', SyntaxWarning)\n"
@@ -336,7 +447,9 @@ def gate_source() -> None:
     step("품질 게이트 12항목 (자체검증 · 규칙 위생 · 결정성 · 병렬 · 선택 정합성 · 성능 · 자체점검 · 결과 정합성 · 오탐 회귀 · 타 도구 왕복 · 지표 중복 없음 · 개인정보/비밀 0건)")
     cp = run([PY, "-m", "app.main", "--gate"], ROOT, timeout=1200, must=False, label="품질 게이트")
     if cp.returncode != 0:
-        fail("품질 게이트에 실패해 배포판을 만들지 않습니다. 위 ✗ 항목과 data\\reports\\품질게이트\\ 보고서를 확인하세요.", 5)
+        fail("품질 게이트에 실패해 배포판을 만들지 않습니다. 위 ✗ 항목과 data\\reports\\품질게이트\\ 보고서를 확인하세요.\n"
+             "       · G12(개인정보·비밀) 가 가리키는 파일이 제품 파일이면 그 줄을 고치고, 메모·사본 같은 파일이면 프로그램 폴더 밖(backup\\ 등)으로 옮긴 뒤 다시 실행하세요.\n"
+             "       · 사본(이름-1 · 이름 (1) · - 복사본)과 맨 위 폴더의 제품 외 파일은 2단계에서 자동으로 backup\\_이전빌드_삭제가능\\사본_자동정리\\ 로 옮깁니다.", 5)
 
 
 def selfaudit_source() -> None:
