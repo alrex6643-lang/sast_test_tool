@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
-import os
 import sys
-import re
 import shutil
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict, List
 
 from app import config, db, logger
 from . import auth, jobs, store
@@ -422,7 +420,7 @@ def connection_map_svg(req: Request, size: int = 720) -> str:
     cx = cy = size / 2
     R = size * 0.38 if n else 0
     out = [f'<svg class="chart" viewBox="0 0 {size} {size}" style="max-width:{size}px;margin:0 auto">']
-    out.append(f'<defs><radialGradient id="g"><stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#0B6FD1"/></radialGradient></defs>')
+    out.append('<defs><radialGradient id="g"><stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#0B6FD1"/></radialGradient></defs>')
     if n:
         out.append(f'<circle cx="{cx}" cy="{cy}" r="{R}" fill="none" stroke="#DCE4EE" stroke-width="1" stroke-dasharray="4 4"/>')
     mx = max([int(r["scan_count"] or 0) for r in rows] + [1])

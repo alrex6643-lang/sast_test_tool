@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import datetime as _dt
 import sqlite3
-from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from . import config, logger

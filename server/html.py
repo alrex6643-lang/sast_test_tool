@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import html as _h
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, Optional, Sequence
 
 from app import logger, config
 
@@ -26,6 +26,7 @@ NAV = [
     ("/users", "계정·권한", "users.manage", "admin · 관리자 계정"),
     ("/audit", "이용 이력", "audit.view", "로그인 · 접속 · 작업 기록"),
     ("/errors", "오류·환경", "errors.view", "오류 로그 · 서버 설정"),
+    ("/ai", "AI 연동", "dashboard", "클로드 · GPT · 제미나이 · 그록 — 오른쪽 봇창으로 질의"),
 ]
 
 
@@ -82,7 +83,31 @@ def layout(req, title: str, body: str, subtitle: str = "", flash: Optional[str] 
 <a class="btn ghost small" href="/account">내 계정</a><form method="post" action="/logout" class="inl"><input type="hidden" name="_csrf" value="{e(user.get('csrf', ''))}"><button class="btn ghost small">로그아웃</button></form></div></header>
 <nav class="mainnav">{_nav_html(role, req.path)}<span class="foot">v{e(config.APP_VERSION)} · 지표 {e(rules_version())}</span></nav>
 <div class="shell"><main class="content"><div class="page-head">{_back_html(req.path)}<h1>{e(title)}</h1>{f'<p class="sub">{e(subtitle)}</p>' if subtitle else ''}</div>{flash_html}{body}</main></div>
+{_aibot_html(req, title)}
 <footer class="foot">{e(config.copyright_text())}</footer><script src="/static/app.js"></script></body></html>"""
+
+
+def _aibot_html(req, title: str) -> str:
+    """v7.0 오른쪽 확장 봇창 — 모든 화면 공통. 서버 설정(켜짐 · 제공사)만 속성으로 내려 주고 대화는 브라우저 안에만 둔다."""
+    try:
+        from . import ai
+        st = ai.status()
+    except Exception as exc:                                   # noqa: BLE001
+        logger.quiet("server.html.aibot", exc)
+        st = {"enabled": False, "provider": "claude", "configured": []}
+    provs = [p for p in st.get("configured", [])]
+    from .ai import PROVIDERS
+    opts = "".join(f'<option value="{e(p)}"{" selected" if p == st.get("provider") else ""}>{e(PROVIDERS[p]["short"])} · {e(ai.model_of(p))}</option>' for p in provs) if provs else '<option value="">제공사 없음</option>'
+    note = ("" if st.get("enabled") and provs else
+            '<div class="aibot-off">AI 연동이 꺼져 있거나 제공사 키가 없습니다. <a href="/ai">[AI 연동]</a> 에서 시스템 관리자가 켤 수 있습니다. 켜기 전에는 아무것도 밖으로 보내지 않습니다.</div>')
+    return (f'<button type="button" id="aibot-fab" class="aibot-fab" aria-controls="aibot" aria-expanded="false" title="AI 도우미 열기">🤖 AI 도우미</button>'
+            f'<aside id="aibot" class="aibot closed" data-enabled="{1 if st.get("enabled") and provs else 0}" data-csrf="{e((req.user or {}).get("csrf", ""))}" data-context="{e(title)}" aria-label="AI 도우미 봇창">'
+            f'<div class="aibot-h"><b>AI 도우미</b><select id="aibot-prov" aria-label="제공사">{opts}</select>'
+            f'<button type="button" class="btn ghost small" id="aibot-clear">지우기</button><button type="button" class="btn ghost small" id="aibot-close" aria-label="닫기">✕</button></div>'
+            f'{note}<div class="aibot-log" id="aibot-log" role="log" aria-live="polite"></div>'
+            f'<div class="aibot-in"><textarea id="aibot-q" rows="2" placeholder="보안약점 · 조치 방법 · 도구 사용법을 물어보세요 (Enter 전송 · Shift+Enter 줄바꿈)" maxlength="4000"></textarea>'
+            f'<button type="button" class="btn primary" id="aibot-send">보내기</button></div>'
+            f'<div class="aibot-foot muted small">보내는 것은 직접 적은 질문뿐입니다 · 점검 결과·소스는 포함되지 않음 · 모든 질의는 이용 이력에 기록</div></aside>')
 
 
 def plain_layout(title: str, body: str) -> str:

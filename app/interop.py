@@ -30,9 +30,7 @@ import html
 import io
 import json
 import re
-import struct
 import zipfile
-from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -512,7 +510,7 @@ def _xlsx_bytes(sheet_name: str, rows: Sequence[Sequence[str]]) -> bytes:
     for ri, row in enumerate(rows, start=1):
         cells = []
         for ci, v in enumerate(row, start=1):
-            s = f' s="1"' if ri == 1 else ""
+            s = ' s="1"' if ri == 1 else ""
             if ri > 1 and isinstance(v, str) and re.fullmatch(r"-?\d{1,15}", v or ""):
                 cells.append(f'<c r="{col(ci)}{ri}"{s}><v>{v}</v></c>')
             else:
@@ -917,7 +915,7 @@ def _parse_sparrow_pdf(path: Path) -> Tuple[List[ExtFinding], Dict[str, Any]]:
             if not m3:
                 i += 1
                 continue
-            iid, lang, checker = m3.group(1), m3.group(2), m3.group(3).strip()
+            checker = m3.group(3).strip()
             sev, ctype, fpath, lno = "", "", "", 0
             j = k + 1
             while j < n and j < i + 40:

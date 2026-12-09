@@ -71,7 +71,6 @@ def split_lines(lines: List[str], language: str) -> List[Tuple[str, str]]:
     spec = spec_for(language)
     line_marks: List[str] = spec["line"]
     blocks: Dict[str, str] = {b[0]: b[1] for b in spec["block"]}
-    quotes: str = spec["quote"]
     raws: List[str] = spec["raw"]
     start_only: bool = bool(spec.get("line_start_only"))
     starters = tuple(m[0] for m in line_marks) + tuple(b[0] for b in blocks)

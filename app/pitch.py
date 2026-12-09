@@ -88,7 +88,6 @@ class _Deck:
     # -- 기본 요소
     def slide(self, dark: bool = False):
         from pptx.dml.color import RGBColor
-        from pptx.util import Inches
         s = self.prs.slides.add_slide(self.blank)
         bg = s.background.fill
         bg.solid()

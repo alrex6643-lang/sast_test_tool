@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import datetime as _dt
 import email.parser
 import email.policy
 import http.cookies
@@ -20,9 +19,7 @@ import os
 import re
 import ssl
 import threading
-import traceback
 import urllib.parse
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple

@@ -110,10 +110,18 @@ def smoke() -> int:
         app.processEvents()
     helps = len(win.findChildren(__import__("client.ui.help", fromlist=["HelpDot"]).HelpDot))
     net_ok, net_msg = _smoke_network_rules(win)
-    ok = tabs == 4 and helps >= 10 and win.lbl_copyright.text().endswith(f"(Ver. {config.APP_VERSION})") and win.selftest_ok and net_ok
+    ai_ok = False
+    try:                                                   # v7.0 AI 도우미 봇창: 열림 → 미등록 안내 → 닫힘 (서버 통신 없음)
+        win.toggle_ai(); app.processEvents()
+        ai_ok = win.ai_dock.isVisible() and not win.ai_dock._allowed and "서버에 연결" in win.ai_dock.lbl_state.text()
+        win.toggle_ai(); app.processEvents()
+        ai_ok = ai_ok and not win.ai_dock.isVisible()
+    except Exception as exc:                               # noqa: BLE001
+        logger.error("client.smoke", "AI 도우미 봇창 확인 실패", exc)
+    ok = tabs == 4 and helps >= 10 and ai_ok and win.lbl_copyright.text().endswith(f"(Ver. {config.APP_VERSION})") and win.selftest_ok and net_ok
     win.close()
     print(f"클라이언트 화면 확인 : 메뉴 {tabs}개 · 도움말 아이콘 {helps}개 · 자체검증 {'통과' if win.selftest_ok else '실패'} · 버전 {config.APP_VERSION} · "
-          f"통신 규칙 {'정상' if net_ok else '실패(' + net_msg + ')'} · {'정상' if ok else '실패'}")
+          f"통신 규칙 {'정상' if net_ok else '실패(' + net_msg + ')'} · AI 봇창 {'정상' if ai_ok else '실패'} · {'정상' if ok else '실패'}")
     logger.info("client.smoke", f"화면 확인 메뉴 {tabs} 도움말 {helps} {'정상' if ok else '실패'}")
     return 0 if ok else 9
 

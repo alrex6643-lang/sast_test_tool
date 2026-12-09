@@ -253,14 +253,14 @@ def run_gui() -> int:
 
 def run_pdf(scan_id: int, out: str | None = None) -> int:
     """화면 없이 PDF 상세 조치 보고서를 만든다(콘솔 exe · 자동화용)."""
-    import os
     config.qt_offscreen()
     from PySide6.QtGui import QGuiApplication
     from pathlib import Path
     from . import pdf_report
     config.ensure_dirs()
     db.init_db()
-    app = QGuiApplication.instance() or QGuiApplication(sys.argv)     # noqa: F841 - 글꼴·PDF 렌더링에 필요
+    if QGuiApplication.instance() is None:
+        QGuiApplication(sys.argv)                                        # 글꼴·PDF 렌더링에 필요(인스턴스는 Qt 가 보관)
     path = pdf_report.render(scan_id, Path(out) if out else None, progress=lambda m: print("  " + m))
     print(f"PDF 보고서 : {path}")
     return 0

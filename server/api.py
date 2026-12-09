@@ -13,7 +13,6 @@ from __future__ import annotations
 import io
 import json
 import zipfile
-from pathlib import Path
 
 from app import logger, config
 from app.rules import load_rules
@@ -118,6 +117,29 @@ def api_event(req: Request) -> Response:
     else:
         raise HttpError(400, "알 수 없는 사건")
     return Response.json({"ok": True})
+
+
+@router.get("/api/v1/ai/status")
+def api_ai_status(req: Request) -> Response:
+    """v7.0 클라이언트 AI 도우미 — 서버가 허용하는지 · 쓸 수 있는 제공사 목록(키는 절대 내려가지 않음)."""
+    _client(req)
+    from . import ai
+    st = ai.status()
+    allowed = bool(st["client_allowed"] and st["configured"])
+    return Response.json({"ok": True, "allowed": allowed, "provider": st["provider"],
+                          "providers": [{"id": p, "name": ai.PROVIDERS[p]["short"], "model": ai.model_of(p)} for p in st["configured"]] if allowed else []})
+
+
+@router.post("/api/v1/ai/chat")
+def api_ai_chat(req: Request) -> Response:
+    """v7.0 클라이언트 AI 도우미 질의 — 서버가 대신 제공사에 묻고 답만 돌려준다(키는 서버에만 · 이용 이력 기록)."""
+    c = _client(req)
+    from . import ai
+    body = req.json if isinstance(req.json, dict) else {}
+    hist = body.get("history") if isinstance(body.get("history"), list) else []
+    who = (c["name"] or c["host"] or c["client_uid"][:8]) + (f"({body.get('user')})" if body.get("user") else "")
+    out = ai.chat(str(who)[:80], str(body.get("q") or ""), hist, str(body.get("provider") or ""), "", "client", req.ip)
+    return Response.json(out)
 
 
 @router.post("/api/v1/scans")

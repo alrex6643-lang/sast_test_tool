@@ -283,7 +283,6 @@ class ChartCanvas(QWidget):
                  [("확정(진하게)", QColor("#4E5D70"), Qt.SolidPattern), ("검토(빗금)", QColor("#4E5D70"), Qt.BDiagPattern)]
         plot = self._header(p, area, f"전체 {d.total}건 · 파일 {len(d.files)}개 · "
                             f"확정 {d.by_conf.get('확정', 0)} / 검토 {d.by_conf.get('검토', 0)}", legend)
-        fm = QFontMetrics(self._font)
         # 위쪽: 위험도별 (확정 진하게 + 검토 빗금)
         top_h = int(plot.height() * 0.62)
         lab_w = 60

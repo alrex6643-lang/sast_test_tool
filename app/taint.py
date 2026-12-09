@@ -152,11 +152,66 @@ def _strip_strings(s: str) -> Tuple[str, str]:
 
 _CALL_RX = re.compile(r"(?<![\w.$@])([A-Za-z_$][\w$]*)\s*\(")
 
+# v7.0 컴파일 타임 상수식 — 값이 코드에 고정되어 외부 입력이 들어갈 수 없는 식. 식별자 추출 전에 걷어낸다.
+#   Java : Foo.class.getName()/getSimpleName() · Status.ACTIVE.name()/toString() (대문자 열거 상수) · String.valueOf(3) ·
+#          Integer.toString(10) · System.lineSeparator() · File.separator(Char) · Locale.KOREA
+#   Python : str(3) · len("…") · __name__ · os.sep · os.linesep · os.path.sep
+#   JS/TS : path.sep · os.EOL · Number(3) · String(3)
+_CONST_EXPR_RX = re.compile(
+    r"\b[A-Za-z_$][\w$]*\.class\.get(Simple|Canonical)?Name\(\)|"
+    r"\b[A-Z][\w$]*\.[A-Z][A-Z0-9_]+\.(name|toString|ordinal)\(\)|"
+    r"\b(String|Integer|Long|Double|Boolean)\.(valueOf|toString|parseInt|parseLong)\(\s*(\d+|\"[^\"]*\"|true|false)\s*\)|"
+    r"\bSystem\.lineSeparator\(\)|\bFile\.(separator|separatorChar|pathSeparator)\b|\bLocale\.[A-Z_]+\b|"
+    r"\b(str|int|float|len|Number|String)\(\s*(\d+|\"[^\"]*\"|'[^']*')\s*\)|\b__name__\b|\bos\.(sep|linesep|EOL|pathsep)\b|\bos\.path\.sep\b|\bpath\.sep\b")
+
+# v7.0 파일 수준 상수 선언 — 메소드 밖(클래스 필드·모듈 최상위)에서 리터럴로만 초기화된 이름.
+#   Java/Kotlin: (static) final String tableName = "users";  val prefix = "…"   Python: table_name = "users" (들여쓰기 없음)
+#   JS/TS: const tableName = "users";  (대입 우변이 문자열·숫자·불리언·null 또는 그 결합일 때만)
+_FILE_CONST_RX = re.compile(
+    r"^(?:\s*(?:private|public|protected|internal)?\s*(?:static\s+)?final\s+[\w<>\[\],.?]+\s+([A-Za-z_$][\w$]*)\s*=|"
+    r"\s*(?:private|public|protected)?\s*(?:static\s+)?(?:const\s+)?val\s+([A-Za-z_$][\w$]*)\s*(?::\s*\w+)?\s*=|"
+    r"([A-Za-z_][\w]*)\s*(?::\s*\w+)?\s*=(?!=)|"
+    r"\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::\s*[\w<>\[\]|]+)?\s*=)\s*(.+?)\s*;?\s*$")
+_LITERAL_ONLY_RX = re.compile(r"^(?:\s*(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`[^`$]*`|-?\d+(?:\.\d+)?[LlFfDd]?|true|false|null|None|True|False)\s*(?:\+|\.)?)+$")
+
+
+def file_constants(codes: List[str], language: str) -> Set[str]:
+    """파일 수준(클래스 필드·모듈 최상위)에서 리터럴로만 초기화된 상수 이름 집합(v7.0).
+    메소드 본문 안의 지역 변수는 제외한다(Java 는 final 필드만, Python 은 들여쓰기 없는 줄만, JS 는 const 만).
+    한 파일 안에서 같은 이름이 다시 대입되면(상수가 아님) 제외한다."""
+    consts: Dict[str, bool] = {}
+    reassigned: Set[str] = set()
+    for ln in codes:
+        if not ln or len(ln) > 400 or "=" not in ln:
+            continue
+        m = _FILE_CONST_RX.match(ln)
+        if not m:
+            continue
+        name = m.group(1) or m.group(2) or m.group(3) or m.group(4)
+        rhs = m.group(5)
+        if not name:
+            continue
+        if m.group(3) is not None:                       # 들여쓰기 없는 일반 대입: 파이썬 모듈 상수만 인정
+            if language != "python" or ln[:1].isspace() or name.startswith("__"):
+                continue
+        elif m.group(1) is not None and language not in ("java", "jsp", "kotlin"):
+            continue
+        elif m.group(2) is not None and language != "kotlin":
+            continue
+        elif m.group(4) is not None and language not in ("javascript", "typescript"):
+            continue
+        if name in consts:
+            reassigned.add(name)
+            continue
+        consts[name] = bool(_LITERAL_ONLY_RX.match(rhs.rstrip(";").strip()))
+    return {n for n, ok in consts.items() if ok and n not in reassigned}
+
 
 def _idents(s: str) -> List[str]:
     """식 안의 변수 이름(멤버 접근은 뿌리 변수, this./self. 필드는 필드 이름) 과 출처를 알 수 없는 호출 이름."""
     code, inner = _strip_strings(s)
-    text = re.sub(r"\b(this|self)\s*\.\s*", "", code + " " + inner)
+    text = _CONST_EXPR_RX.sub('""', code + " " + inner)             # v7.0 컴파일 타임 상수식은 리터럴로 본다
+    text = re.sub(r"\b(this|self)\s*\.\s*", "", text)
     out: List[str] = []
     for m in _IDENT_RX.finditer(text):
         w = m.group(1)
@@ -283,9 +338,9 @@ def _weak_only(text: str, sources_rx: Pattern) -> bool:
 
 def analyze(codes: List[str], span: Tuple[int, int], found_method: bool, sink_idx0: int,
             sink_start: int, language: str, sources_rx: Optional[Pattern], arg_no: int = -1,
-            receiver: bool = False) -> FlowResult:
+            receiver: bool = False, file_consts: Optional[Set[str]] = None) -> FlowResult:
     """codes: 코드(주석 제거) 줄 목록, span: 메소드 (start0, end0), sink_idx0: 싱크 줄(0-based),
-    sink_start: 싱크 줄 안에서 규칙이 걸린 위치(인자 추출용)."""
+    sink_start: 싱크 줄 안에서 규칙이 걸린 위치(인자 추출용). file_consts: 파일 수준 상수 이름(v7.0 · file_constants())."""
     if sources_rx is None:
         return FlowResult(NOCONTEXT, "이 언어는 데이터 흐름 분석 대상이 아님")
     line = codes[sink_idx0]
@@ -315,7 +370,7 @@ def analyze(codes: List[str], span: Tuple[int, int], found_method: bool, sink_id
     tainted: Dict[str, Tuple[int, str]] = {}                   # 이름 → (줄, 사유)
     weak: Set[str] = set()                                     # 운영자 입력(약한 입력원)에서만 온 변수
     clean: Set[str] = set()                                    # 정화 함수를 거친 값
-    literal: Set[str] = set()                                  # 리터럴·상수로만 만든 값
+    literal: Set[str] = set(file_consts or ())                 # 리터럴·상수로만 만든 값 (v7.0: 파일 수준 상수로 시작)
     params: Set[str] = set()
     if found_method:
         header = _header(codes, st)

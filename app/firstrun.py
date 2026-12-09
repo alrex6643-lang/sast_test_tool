@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -102,7 +101,7 @@ def _lnk_via_com(lnk: Path, exe: Path, desc: str) -> None:
     """Windows 셸의 IShellLinkW 를 프로세스 안에서 직접 호출해 .lnk 를 만든다.
     (외부 프로세스·PowerShell·스크립트를 전혀 쓰지 않는다 - 백신 행위 탐지 회피가 아니라 정상 설치 프로그램과 같은 방식)"""
     import ctypes
-    from ctypes import POINTER, byref, c_void_p, c_wchar_p, c_int, c_ulong
+    from ctypes import POINTER, byref, c_void_p, c_wchar_p, c_int
     ole32 = ctypes.windll.ole32
     ole32.CoInitialize(None)
     psl = c_void_p()

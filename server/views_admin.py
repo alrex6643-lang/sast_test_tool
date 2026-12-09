@@ -55,7 +55,8 @@ def rules_page(req: Request) -> Response:
         post_btn(req, "/rules/selftest", "자체검증 실행", "ghost") if auth.can(req.role, "rules.check") else "",
         post_btn(req, "/rules/gate", "품질 게이트 실행", "ghost", confirm="품질 게이트 12항목은 1~3분 걸립니다. 실행할까요?") if auth.can(req.role, "rules.check") else ""])
     g_rows = [[e(g.get("name", "")), e(g.get("issuer", "")), e(g.get("version", "")), e(g.get("published", "")), e(g.get("code", "")), _guide_toggle(req, rs, g.get("code", ""), "/rules")] for g in rs.guidelines]
-    body = head + card("근거 지침 (버전 · 발행일 그대로 표기) · 룰셋 적용/제외", table(["지침", "기관", "버전", "발행일", "코드", "룰셋 적용"], g_rows), "",
+    hero = _update_hero(req, rs)
+    body = hero + head + card("근거 지침 (버전 · 발행일 그대로 표기) · 룰셋 적용/제외", table(["지침", "기관", "버전", "발행일", "코드", "룰셋 적용"], g_rows), "",
                        "[제외] 한 가이드만을 근거로 하는 규칙은 모든 프로필의 점검에서 빠집니다(다른 적용 가이드도 근거인 규칙은 남음). 기본은 전체 적용. 변경은 프로필 변경 이력에 남습니다.") + \
         card("점검 지표 (클라이언트에 배포되는 규칙)", filt + table(["적용", "규칙", "점검 항목", "영역", "위험도", "신뢰도", "CWE", "OWASP", "언어", "근거"], rows), acts,
              "'적용' 열은 [프로필 · 룰셋 구성] 에서 켠 프로필(합집합)과 가이드 적용/제외에 따라 자동으로 바뀝니다 — 서버 점검 기본값. 클라이언트는 [서버 연결 → 지표 동기화] 로 이 지표를 그대로 받아 자체검증을 통과해야 적용합니다.") + \
@@ -1042,6 +1043,41 @@ def settings_post(req: Request) -> Response:
 _pending_update: Dict[str, Any] = {}
 
 
+def _update_hero(req: Request, rs) -> str:
+    """v7.0 지표 관리 맨 위 '최신 지표 확인·적용' 강조 패널 — 현재 지표 버전 · 마지막 확인 · 새 버전 여부 · 큰 단추 하나."""
+    info = pending_rules_update() or {}
+    cur = str(rs.meta.get("ruleset_version", ""))
+    upd = str(rs.meta.get("ruleset_updated", ""))
+    newer = info.get("version") and info.get("version") > cur
+    checked = info.get("checked") or "-"
+    can = auth.can(req.role, "rules.apply")
+    if newer:
+        st = f'<span class="hero-badge new">새 지표 v{e(info["version"])} 있음</span><span class="muted small">출처 {e(str(info.get("source", ""))[:60])}</span>'
+        btn_main = post_btn(req, "/rules/update/now", "⟳ 최신 지표 지금 적용 (검토 → 적용)", "primary", small=False) if can else badge("관리자(admin)만 적용 가능", "#9CA3AF")
+    else:
+        st = f'<span class="hero-badge ok">현재 최신 ✓</span><span class="muted small">마지막 확인 {e(str(checked))}' + (f' · 출처 오류: {e(str(info.get("url_error"))[:60])}' if info.get("url_error") else "") + "</span>"
+        btn_main = post_btn(req, "/rules/update/now", "⟳ 최신 지표 확인·적용", "primary", small=False) if auth.can(req.role, "rules.view") else ""
+    sub = (btn("지표 패키지 직접 올리기", "/rules/guideline", "ghost", True) + " " + btn("갱신 출처(URL·폴더) 설정", "/settings", "ghost", True))
+    return (f'<section class="card hero-update"><div class="hero-l"><div class="hero-title">최신 지표 적용</div>'
+            f'<div class="hero-ver">지표 <b>{e(cur)}</b> <span class="muted">({e(upd)}) · 규칙 {rs.rule_count}개 · 근거 지침 {len(rs.guidelines)}종</span></div>'
+            f'<div class="hero-st">{st}</div></div><div class="hero-r">{btn_main}<div class="hero-sub">{sub}</div></div></section>')
+
+
+@router.post("/rules/update/now")
+def rules_update_now(req: Request) -> Response:
+    """v7.0 원클릭: 출처(사내 URL · rules/packages 폴더)를 다시 확인하고 새 지표가 있으면 바로 내려받아 검토 작업으로 넘긴다.
+    적용은 여전히 검토 결과를 보고 관리자가 [④ 갱신 적용] 을 눌러야 반영된다(지표가 자동으로 바뀌는 일은 없음)."""
+    require(req, "rules.view")
+    info = check_rules_update(force=True)
+    store.audit("user", req.username, "최신 지표 확인·적용", detail=info.get("version", "없음") if info else "없음", ip=req.ip)
+    if info and info.get("version") and auth.can(req.role, "rules.apply"):
+        return rules_update_apply(req)
+    if info and info.get("version"):
+        return _redirect_msg("/rules", f"새 지표 {info['version']} 을 찾았습니다 — 적용은 시스템 관리자(admin)가 할 수 있습니다.", "warn")
+    p = pending_rules_update()
+    return _redirect_msg("/rules", "현재 지표가 최신입니다." + (f" (갱신 출처 접속 오류: {p['url_error']})" if p.get("url_error") else "") + " 새 패키지가 생기면 사내 갱신 출처 URL 또는 rules\\packages 폴더에서 자동으로 찾습니다.", "ok")
+
+
 def _pkg_version(zp: Path) -> str:
     """지표 패키지 ZIP 안의 ruleset_kr.json 에서 버전을 읽는다 (ZIP 이 아니면 '')."""
     import zipfile
@@ -1264,3 +1300,139 @@ def fp_remove(req: Request) -> Response:
     ok = suppress.remove(req.f("fp"), req.f("scope") or "snippet", req.f("rule_id"))
     store.audit("user", req.username, "오탐 확정 해제", target=req.f("rule_id"), detail=req.f("fp")[:12], ip=req.ip, ok=ok)
     return _redirect_msg("/fp", "해제했습니다." if ok else "해당 항목이 없습니다.", "ok" if ok else "warn")
+
+
+# ------------------------------------------------------------------ AI 연동 (v7.0) — 클로드 · GPT · 제미나이 · 그록
+@router.get("/ai")
+def ai_page(req: Request) -> Response:
+    require(req, "dashboard")
+    from . import ai
+    st = ai.status()
+    is_admin = auth.can(req.role, "settings")
+    cards = []
+    for p in ai.ORDER:
+        info = ai.PROVIDERS[p]
+        has = p in st["configured"]
+        hint = ai.key_hint(p)
+        head = (f'<div class="ai-prov-h" style="--pc:{info["color"]}"><span class="ai-dot"></span><b>{e(info["name"])}</b> '
+                + (badge("키 등록됨", "#059669") if has else badge("미등록", "#9CA3AF")) + (" " + badge("기본", "#2563EB") if st["provider"] == p else "") + "</div>")
+        if is_admin:
+            form = f"""<form method="post" action="/ai/save" class="ai-prov-f">{csrf(req)}<input type="hidden" name="provider" value="{e(p)}">
+{form_row("API 키", inp("key", "", (hint + "  (바꾸려면 새 키 입력 · 비우면 유지)") if has else info["key_hint"], typ="password", extra='autocomplete="off"'), "키는 이 서버 PC 의 설정 DB 에만 저장되고 화면에는 끝 4자리만 보입니다. 클라이언트로는 전달되지 않습니다.")}
+{form_row("모델", select("model", [(m, m) for m in info["models"]] + ([(ai.model_of(p), ai.model_of(p) + " (직접 입력)")] if ai.model_of(p) not in info["models"] else []), ai.model_of(p)))}
+{form_row("", inp("model_custom", "", "다른 모델 이름을 직접 적으려면 여기에"), "제공사가 새 모델을 내면 이름을 직접 적어 쓸 수 있습니다.")}
+<div class="filters"><button class="btn primary small">저장</button></div></form>
+<div class="filters">{post_btn(req, "/ai/test", "연결 확인", "ghost", {"provider": p}) if has else ""} {post_btn(req, "/ai/default", "기본으로", "ghost", {"provider": p}) if has and st["provider"] != p else ""} {post_btn(req, "/ai/clear", "키 삭제", "danger", {"provider": p}, f"{info['short']} 키를 삭제합니다. 계속할까요?") if has else ""}</div>"""
+        else:
+            form = f'<p class="muted small">모델 {e(ai.model_of(p))} · {"사용 가능" if has else "키 미등록"}</p>'
+        cards.append(f'<div class="ai-prov">{head}{form}</div>')
+    if is_admin:
+        master = f"""<form method="post" action="/ai/master" class="ai-master">{csrf(req)}
+<label class="pf-ax"><input type="checkbox" name="enabled" value="1"{" checked" if st["enabled"] else ""}> <b>AI 연동 켜기</b> <span class="muted small">(끄면 봇창이 안내만 보이고 아무것도 보내지 않습니다)</span></label>
+<label class="pf-ax"><input type="checkbox" name="client" value="1"{" checked" if st["client_allowed"] else ""}> 클라이언트 PC 의 [AI 도우미] 허용 <span class="muted small">(클라이언트는 서버를 거쳐 질문 · 키는 서버에만)</span></label>
+<label class="pf-ax"><input type="checkbox" name="context" value="1"{" checked" if st["context"] else ""}> 질문에 '현재 화면 이름' 을 함께 보냄 <span class="muted small">(화면 제목·메뉴 이름만 · 점검 결과·소스는 절대 포함하지 않음)</span></label>
+<button class="btn primary small">설정 저장</button></form>"""
+    else:
+        master = f'<p>{"켜짐" if st["enabled"] else "꺼짐"} · 기본 제공사 {e(ai.PROVIDERS[st["provider"]]["short"])} · 모델 {e(st["model"])}</p>'
+    n_calls = store.audit_count_action("AI 질의") if hasattr(store, "audit_count_action") else "-"
+    head = kpi_row([kpi("AI 연동", "켜짐" if st["enabled"] else "꺼짐", "#059669" if st["enabled"] else "#9CA3AF", f"기본 {ai.PROVIDERS[st['provider']]['short']} · {st['model']}"),
+                    kpi("키 등록 제공사", len(st["configured"]), "#2563EB", " · ".join(ai.PROVIDERS[p]["short"] for p in st["configured"]) or "없음"),
+                    kpi("클라이언트 허용", "예" if st["client_allowed"] else "아니오", "#2563EB"),
+                    kpi("AI 질의 누적", n_calls, "#2563EB", "이용 이력 기준")])
+    policy = ("<ul class=\"ai-policy\"><li><b>무엇을 보내나</b> — 사용자가 봇창에 직접 적은 질문과 그 대화의 앞 3턴만. 점검 결과 · 소스 코드 · 파일 경로 · 계정 정보는 프로그램이 자동으로 붙이지 않습니다.</li>"
+              "<li><b>어디로</b> — 선택한 제공사의 공식 주소(https 고정)로만. 사내 프록시가 필요하면 서버 PC 의 시스템 프록시 설정을 따릅니다.</li>"
+              "<li><b>기록</b> — 모든 질의는 이용 이력에 제공사 · 모델 · 글자 수 · 소요 · 성공 여부로 남습니다(질문·답 본문은 저장하지 않음).</li>"
+              "<li><b>점검과 분리</b> — 점검 엔진은 여전히 네트워크가 차단된 채 돕니다(netguard). AI 연동을 켜도 점검 데이터가 밖으로 나가는 경로는 없습니다.</li>"
+              "<li><b>한도</b> — 사용자당 분당 20회 · 질문 4,000자 · 답 8,000자 · 30초. 폐쇄망이면 연결 확인이 실패하는 것이 정상입니다.</li></ul>")
+    body = head + card("AI 연동 사용 설정", master, "", "기본은 꺼짐입니다. 공공기관 폐쇄망 운영 원칙상 외부 AI 연결은 기관 보안 담당자의 승인 뒤에 켜 주세요.") + \
+        card("제공사별 API 키 · 모델", '<div class="ai-provs">' + "".join(cards) + "</div>") + \
+        card("보내는 정보 · 기록 · 한도 (정책)", policy) + \
+        card("봇창 사용법", "<p>모든 화면 오른쪽 아래 <b>[AI 도우미]</b> 단추를 누르면 오른쪽에 확장 봇창이 열립니다. 질문을 적고 Enter(줄바꿈은 Shift+Enter). 봇창 위에서 제공사를 바꿔 가며 물을 수 있고, [지우기] 로 대화를 비웁니다. 대화는 이 브라우저 안에만 남습니다.</p>")
+    return Response.html(layout(req, "AI 연동", body, "클로드 · GPT · 제미나이 · 그록 — 오른쪽 확장 봇창으로 실시간 질의", wide=True))
+
+
+@router.post("/ai/master")
+def ai_master(req: Request) -> Response:
+    require(req, "settings")
+    on = req.f("enabled") == "1"
+    store.set_setting("ai_enabled", "1" if on else "0")
+    store.set_setting("ai_client_allowed", "1" if req.f("client") == "1" else "0")
+    store.set_setting("ai_context", "1" if req.f("context") == "1" else "0")
+    store.audit("user", req.username, "AI 연동 설정", detail=f"{'켜짐' if on else '꺼짐'} · 클라이언트 {'허용' if req.f('client') == '1' else '불허'} · 화면 문맥 {'포함' if req.f('context') == '1' else '제외'}", ip=req.ip)
+    return _redirect_msg("/ai", "AI 연동 설정을 저장했습니다." + ("" if on else " (꺼짐 — 아무것도 보내지 않습니다)"))
+
+
+@router.post("/ai/save")
+def ai_save(req: Request) -> Response:
+    require(req, "settings")
+    from . import ai
+    p = req.f("provider")
+    if p not in ai.PROVIDERS:
+        raise HttpError(400, "알 수 없는 제공사")
+    key = req.form.get("key", "").strip()
+    if key:
+        if len(key) < 8 or any(ch.isspace() for ch in key):
+            return _redirect_msg("/ai", "API 키 형식이 올바르지 않습니다.", "warn")
+        ai.set_key(p, key)
+    model = (req.f("model_custom") or req.f("model")).strip()[:80]
+    if model:
+        store.set_setting(f"ai_model_{p}", model)
+    if not store.get_setting("ai_provider", "") and ai.get_key(p):
+        store.set_setting("ai_provider", p)
+    store.audit("user", req.username, "AI 제공사 설정", target=p, detail=("키 변경 · " if key else "") + f"모델 {model}", ip=req.ip)
+    return _redirect_msg("/ai", f"{ai.PROVIDERS[p]['short']} 설정을 저장했습니다." + (" [연결 확인] 으로 키를 점검하세요." if key else ""))
+
+
+@router.post("/ai/clear")
+def ai_clear(req: Request) -> Response:
+    require(req, "settings")
+    from . import ai
+    p = req.f("provider")
+    if p in ai.PROVIDERS:
+        ai.set_key(p, "")
+        store.audit("user", req.username, "AI 키 삭제", target=p, ip=req.ip)
+    return _redirect_msg("/ai", "키를 삭제했습니다.")
+
+
+@router.post("/ai/default")
+def ai_default(req: Request) -> Response:
+    require(req, "settings")
+    from . import ai
+    p = req.f("provider")
+    if p not in ai.PROVIDERS or not ai.get_key(p):
+        return _redirect_msg("/ai", "키가 등록된 제공사만 기본으로 할 수 있습니다.", "warn")
+    store.set_setting("ai_provider", p)
+    store.audit("user", req.username, "AI 기본 제공사 변경", target=p, ip=req.ip)
+    return _redirect_msg("/ai", f"기본 제공사를 {ai.PROVIDERS[p]['short']} 으로 바꿨습니다.")
+
+
+@router.post("/ai/test")
+def ai_test(req: Request) -> Response:
+    require(req, "settings")
+    from . import ai
+    ok, msg = ai.test_connection(req.f("provider"), req.username, req.ip)
+    return _redirect_msg("/ai", ("연결 확인 " if ok else "연결 실패 — ") + msg, "ok" if ok else "warn")
+
+
+@router.post("/ai/chat")
+def ai_chat(req: Request) -> Response:
+    """봇창 질의(서버 화면). 폼 전송(_csrf 포함) → JSON. 대화 앞 3턴은 브라우저가 history(JSON)로 보낸다."""
+    require(req, "dashboard")
+    from . import ai
+    try:
+        hist = json.loads(req.f("history") or "[]")
+        if not isinstance(hist, list):
+            hist = []
+    except ValueError:
+        hist = []
+    out = ai.chat(req.username, req.f("q"), hist, req.f("provider"), req.f("context")[:200], "server", req.ip)
+    return Response.json(out)
+
+
+@router.get("/ai/status")
+def ai_status(req: Request) -> Response:
+    require(req, "dashboard")
+    from . import ai
+    st = ai.status()
+    st["providers"] = [{"id": p, "name": ai.PROVIDERS[p]["short"], "model": ai.model_of(p)} for p in st["configured"]]
+    return Response.json(st)

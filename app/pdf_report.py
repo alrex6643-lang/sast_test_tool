@@ -286,7 +286,6 @@ class _Doc:
                 items = by_no.get(no, [])
                 vul = [f for f in items if f["severity"] != "정보"]
                 area = cats.get(w.category, w.category)
-                rids = interop._kisa_tables()["rule_nos"]
                 rule_ids = [r.id for r in (self.rs.rules if self.rs else []) if no in interop.kisa_nos_of_rule(r.id, r.cwe)]
                 srcs = []
                 for r in (self.rs.rules if self.rs else []):

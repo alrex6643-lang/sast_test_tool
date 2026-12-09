@@ -226,3 +226,65 @@
     if (d) { var tr = d.closest("tr"); if (tr) tr.style.display = d.hidden ? "none" : ""; }
   });
 })();
+
+// v7.0 AI 도우미 — 오른쪽 확장 봇창 (대화는 이 브라우저 sessionStorage 에만 · 서버에는 질문과 앞 3턴만 전송)
+(function () {
+  var box = document.getElementById("aibot"), fab = document.getElementById("aibot-fab");
+  if (!box || !fab) return;
+  var log = document.getElementById("aibot-log"), q = document.getElementById("aibot-q"), send = document.getElementById("aibot-send");
+  var prov = document.getElementById("aibot-prov"), enabled = box.getAttribute("data-enabled") === "1";
+  var hist = [];
+  try { hist = JSON.parse(sessionStorage.getItem("aibot.hist") || "[]"); } catch (e) { hist = []; }
+  var save = function () { try { sessionStorage.setItem("aibot.hist", JSON.stringify(hist.slice(-20))); } catch (e) { console.debug("aibot.save", e); } };
+  var render = function (el, text) {        // 아주 가벼운 마크다운: ```코드``` · `코드` — DOM 노드로만 만든다(innerHTML 사용 안 함)
+    var parts = String(text).split(/```/);
+    for (var i = 0; i < parts.length; i++) {
+      if (i % 2 === 1) { var pre = document.createElement("pre"); pre.textContent = parts[i].replace(/^\w*\n/, ""); el.appendChild(pre); continue; }
+      var segs = parts[i].split(/`([^`\n]+)`/);
+      for (var k = 0; k < segs.length; k++) {
+        if (k % 2 === 1) { var c = document.createElement("code"); c.textContent = segs[k]; el.appendChild(c); }
+        else if (segs[k]) { el.appendChild(document.createTextNode(segs[k])); }
+      }
+    }
+  };
+  var add = function (role, text, meta) {
+    var d = document.createElement("div"); d.className = "aibot-msg " + role;
+    if (role === "bot") { render(d, text); } else { d.textContent = text; }
+    if (meta) { var m = document.createElement("span"); m.className = "meta"; m.textContent = meta; d.appendChild(m); }
+    log.appendChild(d); log.scrollTop = log.scrollHeight; return d;
+  };
+  hist.forEach(function (h) { add(h.role === "user" ? "user" : "bot", h.content); });
+  var open = function (on) {
+    box.classList.toggle("closed", !on); document.body.classList.toggle("aibot-open", on);
+    fab.classList.toggle("hidden", on); fab.setAttribute("aria-expanded", on ? "true" : "false");
+    try { sessionStorage.setItem("aibot.open", on ? "1" : "0"); } catch (e) { console.debug("aibot.open", e); }
+    if (on) { q.focus(); log.scrollTop = log.scrollHeight; }
+  };
+  fab.addEventListener("click", function () { open(true); });
+  document.getElementById("aibot-close").addEventListener("click", function () { open(false); });
+  document.getElementById("aibot-clear").addEventListener("click", function () { hist = []; save(); log.innerHTML = ""; });
+  var busy = false;
+  var ask = function () {
+    var text = (q.value || "").trim();
+    if (!text || busy) return;
+    if (!enabled) { add("err", "AI 연동이 꺼져 있습니다. [AI 연동] 메뉴에서 시스템 관리자가 켤 수 있습니다."); return; }
+    q.value = ""; add("user", text); hist.push({ role: "user", content: text }); save();
+    var typing = document.createElement("div"); typing.className = "aibot-typing"; typing.textContent = (prov.options[prov.selectedIndex] || {}).text || "AI"; log.appendChild(typing); log.scrollTop = log.scrollHeight;
+    busy = true; send.disabled = true;
+    var body = new URLSearchParams();
+    body.set("_csrf", box.getAttribute("data-csrf")); body.set("q", text); body.set("provider", prov.value || "");
+    body.set("context", box.getAttribute("data-context") || ""); body.set("history", JSON.stringify(hist.slice(-7, -1)));
+    fetch("/ai/chat", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString(), credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        typing.remove();
+        if (d && d.ok) { add("bot", d.answer, (d.provider_name || d.provider) + " · " + d.model + " · " + d.ms + "ms"); hist.push({ role: "assistant", content: d.answer }); save(); }
+        else { add("err", (d && d.error) || "응답을 받지 못했습니다."); }
+      })
+      .catch(function (e) { typing.remove(); add("err", "서버와 통신하지 못했습니다: " + e); })
+      .then(function () { busy = false; send.disabled = false; q.focus(); });
+  };
+  send.addEventListener("click", ask);
+  q.addEventListener("keydown", function (ev) { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); ask(); } });
+  try { if (sessionStorage.getItem("aibot.open") === "1") open(true); } catch (e) { console.debug("aibot.restore", e); }
+})();

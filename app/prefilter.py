@@ -20,7 +20,7 @@
 """
 from __future__ import annotations
 
-from typing import List, Optional, Set, Tuple
+from typing import List, Optional, Set
 
 MIN_LEN = 3          # 이보다 짧은 리터럴은 변별력이 없어 프리필터로 쓰지 않는다 (v2.1: 4→3, 한글은 2)
 

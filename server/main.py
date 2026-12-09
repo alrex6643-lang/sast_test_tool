@@ -159,7 +159,8 @@ def _white_logo(out: Path) -> None:
     try:
         config.qt_offscreen()
         from PySide6.QtGui import QGuiApplication, QImage, QColor
-        app = QGuiApplication.instance() or QGuiApplication([])          # noqa: F841
+        if QGuiApplication.instance() is None:
+            QGuiApplication([])
         img = QImage()
         img.loadFromData(ci.wordmark_bytes())
         img = img.convertToFormat(QImage.Format.Format_ARGB32)

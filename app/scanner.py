@@ -211,7 +211,6 @@ class MethodIndex:
 
     def _build_brace(self) -> None:
         stack: List[Tuple[int, bool]] = []               # (시작 줄, 메소드 헤더인가)
-        prev_nonempty = -1
         for i, ln in enumerate(self.codes):
             opens = ln.count("{")
             closes = ln.count("}")
@@ -225,8 +224,6 @@ class MethodIndex:
                     st, is_m = stack.pop()
                     if is_m and i - st >= 1:
                         self.blocks.append((st, i))
-            if ln.strip():
-                prev_nonempty = i
         self.blocks.sort()
 
     def _header_text(self, i: int) -> Tuple[str, int]:
@@ -294,9 +291,22 @@ class MethodIndex:
         return "\n".join(self.codes[st:en + 1])
 
 
+def line_literal_map(applicable: List[Rule], plan) -> Optional[Dict[int, Tuple[str, ...]]]:
+    """v7.0: 규칙 인덱스 → 그 규칙의 프리필터 리터럴 목록(역표).
+    후보 줄은 리터럴마다 한 번만 기록하고(규칙 수만큼 반복하지 않음) 규칙별 후보 줄은 필요할 때 합친다 — 핫패스 절감."""
+    if plan is None:
+        return None
+    _litre, lit2idx, _always = plan
+    out: Dict[int, List[str]] = {}
+    for lit, idxs in lit2idx.items():
+        for ri in idxs:
+            out.setdefault(ri, []).append(lit)
+    return {ri: tuple(lits) for ri, lits in out.items()}
+
+
 def scan_file(path: Path, base: Path, applicable: List[Rule], language: str,
               result: ScanResult, plan, pos_of: Optional[Dict[int, int]] = None,
-              always: Optional[set] = None) -> List[Dict]:
+              always: Optional[set] = None, lit2line: Optional[Dict[str, set]] = None) -> List[Dict]:
     """한 파일을 점검한다. 주석 분리·파일억제·근접판정을 적용한다.
     pos_of(규칙 객체 id → applicable 내 위치)·always(리터럴 없는 규칙 위치)는 파일마다 같으므로
     호출자가 캐시해 넘길 수 있다(없으면 여기서 만든다)."""
@@ -304,6 +314,8 @@ def scan_file(path: Path, base: Path, applicable: List[Rule], language: str,
         pos_of = {id(r): i for i, r in enumerate(applicable)}
     if always is None:
         always = set(plan[2]) if plan is not None else set(pos_of.values())
+    if lit2line is None:
+        lit2line = line_literal_map(applicable, plan)
     lines = _read_lines(path)
     if lines is None:
         result.files_skipped += 1
@@ -391,6 +403,13 @@ def scan_file(path: Path, base: Path, applicable: List[Rule], language: str,
         return _midx[0]
 
     _logical_cache: Dict[int, str] = {}
+    _fconst: List[Optional[set]] = [None]
+
+    def _file_consts() -> set:
+        """v7.0 파일 수준 상수(클래스 final 필드 · 모듈 상수 · const) — 데이터 흐름 분석에 리터럴로 넘긴다."""
+        if _fconst[0] is None:
+            _fconst[0] = taint.file_constants(codes_full, language)
+        return _fconst[0]
 
     def _logical(i0: int) -> str:
         """i0(0-based) 줄의 괄호가 닫히지 않았으면 닫힐 때까지(최대 8줄) 이어 붙인 '논리 줄'.
@@ -446,7 +465,8 @@ def scan_file(path: Path, base: Path, applicable: List[Rule], language: str,
                 full = codes_full[idx - 1]
                 mm = rule.regex.search(full)
                 fr = taint.analyze(codes_full, mi.span(idx), mi.found(idx), idx - 1, mm.start() if mm else 0,
-                                   language, taint.sources_regex(language, rule.taint_sources or None), rule.taint_arg, rule.taint_receiver)
+                                   language, taint.sources_regex(language, rule.taint_sources or None), rule.taint_arg, rule.taint_receiver,
+                                   _file_consts())
                 if fr.state in (taint.LITERAL, taint.CLEAN) or (fr.state in (taint.UNKNOWN, taint.PARAM, taint.NOCONTEXT) and rule.taint == "require"):
                     result.suppressed += 1
                     result.flow_suppressed += 1
@@ -495,7 +515,7 @@ def scan_file(path: Path, base: Path, applicable: List[Rule], language: str,
     #      부정 전방/후방탐색(다음 줄을 볼 수 있음) 등이 있는 규칙은 (B) 줄 단위 검사로 처리한다.
     # 파일 단위 리터럴 프리필터: 필수 리터럴이 파일 어디에도 없는 규칙은 아예 보지 않는다 (C 속도 1~2회 탐색).
     # 주석을 걷어낸 코드는 주석 앞뒤가 붙어 새 리터럴이 생길 수 있으므로 원문·코드 두 텍스트를 모두 본다.
-    line_cands: Dict[int, set] = {}                    # 규칙 인덱스 → 리터럴이 나온 줄(0-based) 집합
+    lit_lines: Dict[str, set] = {}                     # 리터럴 → 나온 줄(0-based) 집합 (규칙별 후보 줄은 필요할 때 합친다)
     if plan is not None:
         litre, lit2idx, _always = plan
         cand = set(always)
@@ -503,12 +523,20 @@ def scan_file(path: Path, base: Path, applicable: List[Rule], language: str,
             text_s, starts_s = whole(scope)
             if scope == "code" and len(text_s) == len(texts["any"][0]):
                 break                                   # 주석이 없어 코드 텍스트가 원문과 같으면 생략
-            for m in litre.finditer(text_s.lower()):
-                idxs = lit2idx[m.group(0)]
-                cand |= idxs
-                li = bisect_right(starts_s, m.start()) - 1
-                for ri in idxs:
-                    line_cands.setdefault(ri, set()).add(li)
+            low = text_s.lower()
+            find = low.find
+            for lit in lit2idx:                         # v7.0: 리터럴마다 C 속도 str.find — 대체 정규식(|)보다 2~3배 빠르고 겹침 문제가 없다
+                p = find(lit)
+                if p < 0:
+                    continue
+                ls = lit_lines.get(lit)
+                if ls is None:
+                    ls = lit_lines[lit] = set()
+                while p >= 0:
+                    ls.add(bisect_right(starts_s, p) - 1)
+                    p = find(lit, p + 1)
+        for lit in lit_lines:
+            cand |= lit2idx[lit]
         active = [r for r in active if pos_of[id(r)] in cand]
         if not active:
             return findings
@@ -568,7 +596,12 @@ def scan_file(path: Path, base: Path, applicable: List[Rule], language: str,
             if ri in always:
                 lines_iter = range(n_lines)
             else:
-                lines_iter = sorted(line_cands.get(ri, ()))
+                cl: set = set()
+                for lit in (lit2line.get(ri, ()) if lit2line is not None else ()):
+                    ls = lit_lines.get(lit)
+                    if ls:
+                        cl |= ls
+                lines_iter = sorted(cl)
         else:
             lines_iter = range(n_lines)
         cap = config.MAX_PER_RULE_PER_FILE
@@ -610,13 +643,13 @@ def _scan_one(path: Path, base: Path, ruleset: RuleSet, cache: Dict, result: Sca
             plan = ruleset.prefilter_for(applicable)
             pos_of = {id(r): i for i, r in enumerate(applicable)}
             always = set(plan[2]) if plan is not None else set(pos_of.values())
-            entry = (applicable, plan, pos_of, always)
+            entry = (applicable, plan, pos_of, always, line_literal_map(applicable, plan))
             cache[key] = entry
-        applicable, plan, pos_of, always = entry
+        applicable, plan, pos_of, always, lit2line = entry
         if not applicable:
             result.files_skipped += 1
             return []
-        found = scan_file(path, base, applicable, language, result, plan, pos_of, always)
+        found = scan_file(path, base, applicable, language, result, plan, pos_of, always, lit2line)
         result.files_scanned += 1
         return found
     except PermissionError as exc:

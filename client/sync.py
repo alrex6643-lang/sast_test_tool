@@ -17,7 +17,6 @@ import ssl
 import urllib.error
 import urllib.request
 import zipfile
-from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 from app import config, db, logger, netguard
@@ -154,6 +153,21 @@ def notify(s: cs.Settings, kind: str, target: str = "", total: int = 0, wait: bo
     th.start()
     if wait:                                                   # 점검 시작 알림은 차단이 걸리기 전에 나가야 하므로 잠깐(최대 2초) 기다린다
         th.join(2.5)
+
+
+def ai_status(s: cs.Settings) -> dict:
+    """v7.0 서버가 AI 도우미를 허용하는지. 등록 전이면 불허."""
+    if not s.registered:
+        return {"ok": True, "allowed": False, "providers": []}
+    return _call(s, "/api/v1/ai/status", timeout=6)
+
+
+def ai_chat(s: cs.Settings, question: str, history: list, provider: str = "") -> dict:
+    """v7.0 AI 도우미 질의 — 서버를 거친다(키 없음). 점검 중(네트워크 차단)에는 호출하지 않는다."""
+    if not s.registered:
+        raise SyncError("서버에 등록되어 있지 않습니다 — AI 도우미는 서버 연결 뒤에 쓸 수 있습니다.")
+    return _call(s, "/api/v1/ai/chat", {"q": question[:4000], "history": history[-6:], "provider": provider,
+                                         "user": (s.user_name or "")[:40]}, timeout=45)
 
 
 def heartbeat(s: cs.Settings) -> dict:

@@ -177,6 +177,11 @@ class ClientWindow(QMainWindow):
         b2.setObjectName("TopGhost")
         b2.clicked.connect(lambda: open_path(str(config.DATA_DIR)))
         header.addWidget(b2)
+        b3 = QPushButton("🤖 AI 도우미")
+        b3.setObjectName("TopGhost")
+        b3.setToolTip("오른쪽에 AI 도우미 봇창을 엽니다 — 서버를 거쳐 클로드·GPT·제미나이·그록에 질문 (서버 설정에서 허용한 경우)")
+        b3.clicked.connect(self.toggle_ai)
+        header.addWidget(b3)
 
         self.tabs = SideNav(header=header_w)
         self.lbl_banner = QLabel()
@@ -190,6 +195,9 @@ class ClientWindow(QMainWindow):
         self.tabs.addTab(self._build_server_tab(), "서버 연결")
         root.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
+        from .aidock import AiDock                                   # v7.0 오른쪽 확장 봇창
+        self.ai_dock = AiDock(self, lambda: self.settings)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.ai_dock)
         self.statusBar().showMessage("준비되었습니다.")
         self.lbl_copyright = QLabel(config.copyright_text())
         self.lbl_copyright.setStyleSheet("font-size:12px;color:#4E5D70;padding:0 14px;")
@@ -205,6 +213,10 @@ class ClientWindow(QMainWindow):
         QTimer.singleShot(1500, self._heartbeat_tick)
 
     # ------------------------------------------------------------------ 공통
+    def toggle_ai(self) -> None:
+        """v7.0 AI 도우미 봇창 열기/닫기. 점검 중에는 안내만."""
+        self.ai_dock.toggle()
+
     def _fit_to_screen(self) -> None:
         from PySide6.QtGui import QGuiApplication
         want_w, want_h = 1280, 860

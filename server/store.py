@@ -199,6 +199,11 @@ def audit(actor_type: str, actor: str, action: str, target: str = "", detail: st
         logger.error("server.audit", "이용 이력 저장 실패", exc)
 
 
+def audit_count_action(action: str) -> int:
+    with connect() as conn:
+        return int(conn.execute("SELECT COUNT(*) AS n FROM audit WHERE action=?", (action,)).fetchone()["n"])
+
+
 def list_audit(limit: int = 300, keyword: str = "", actor_type: str = "", day: str = "") -> List[sqlite3.Row]:
     q = "SELECT * FROM audit WHERE 1=1"
     args: List[Any] = []

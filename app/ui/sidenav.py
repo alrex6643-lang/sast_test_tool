@@ -11,7 +11,7 @@ from typing import Optional
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QFrame, QListWidget, QListWidgetItem, QStackedWidget, QVBoxLayout, QWidget
 
-from .style import BG, CARD, CYAN, LINE, NAVY
+from .style import BG, CYAN, NAVY
 
 NAV_QSS = f"""
 QListWidget#SideNav {{ background: transparent; border: none; padding: 0; outline: 0; }}

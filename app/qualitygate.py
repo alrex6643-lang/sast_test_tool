@@ -24,7 +24,6 @@ import os
 
 import csv
 import datetime as _dt
-import json
 import re
 import shutil
 import tempfile
@@ -233,7 +232,6 @@ def _run_impl(rs: Optional[RuleSet] = None, quick: bool = False) -> GateResult:
         lps = max(a.lines_scanned / max(a.duration_sec, 1e-6), b.lines_scanned / max(b.duration_sec, 1e-6))
         slow_files = []
         worst = 0.0
-        t_each = time.perf_counter()
         big = [p for p in collect_files(bench) if p.parts[-len(p.relative_to(bench).parts)] == "big"][:120]
         for p in big:
             t1 = time.perf_counter()
