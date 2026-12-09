@@ -209,3 +209,19 @@ body.aibot-open .content{padding-right:calc(min(420px,100vw) + 12px)}
 /* v7.0.2 관리자 계정 복구 화면 */
 .rec-h{font-size:16px;margin:18px 0 6px;padding-top:12px;border-top:1px solid #E3E8F0}
 .rec-path code{display:block;background:#F4F6FA;border:1px solid #E3E8F0;border-radius:8px;padding:8px 10px;font-size:12.5px;word-break:break-all}
+
+/* v7.0.4 로컬 sLLM (LM Studio) 연결 화면 */
+.ai-local{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:1000px){.ai-local{grid-template-columns:1fr}}
+.ai-local-set{border-color:#DDD6FE;background:#FBFAFF}
+.ai-local-last{margin:0 0 10px}
+.ai-local-steps{margin:0 0 8px;padding-left:20px;line-height:1.75}
+.ai-local-steps code,.ai-local-info code{background:#F1F5F9;border-radius:4px;padding:1px 5px;font-size:13px}
+.ai-local-nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 14px;margin-top:4px}
+@media (max-width:700px){.ai-local-nums{grid-template-columns:1fr}}
+.ai-local-nums .frow{display:block}
+.ai-local-nums .frow label{display:block;width:auto;margin-bottom:4px}
+.ai-local-nums .frow .fctl{display:block}
+.ai-local-nums input{width:100%;max-width:150px}
+.ai-local-f input[name=url],.ai-local-f input[name=model_custom],.ai-local-f input[name=token],.ai-local-f select{width:100%;max-width:420px}
+.ai-local-info table{font-size:13px}

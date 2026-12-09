@@ -163,11 +163,12 @@ def ai_status(s: cs.Settings) -> dict:
 
 
 def ai_chat(s: cs.Settings, question: str, history: list, provider: str = "") -> dict:
-    """v7.0 AI 도우미 질의 — 서버를 거친다(키 없음). 점검 중(네트워크 차단)에는 호출하지 않는다."""
+    """v7.0 AI 도우미 질의 — 서버를 거친다(키 없음). 점검 중(네트워크 차단)에는 호출하지 않는다.
+    v7.0.4: 서버가 로컬 sLLM(LM Studio)에 물을 때는 답이 늦을 수 있어(서버 한도 180초) 넉넉히 기다린다."""
     if not s.registered:
         raise SyncError("서버에 등록되어 있지 않습니다 — AI 도우미는 서버 연결 뒤에 쓸 수 있습니다.")
     return _call(s, "/api/v1/ai/chat", {"q": question[:4000], "history": history[-6:], "provider": provider,
-                                         "user": (s.user_name or "")[:40]}, timeout=45)
+                                         "user": (s.user_name or "")[:40]}, timeout=200)
 
 
 def heartbeat(s: cs.Settings) -> dict:

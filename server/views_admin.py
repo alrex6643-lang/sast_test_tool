@@ -1302,7 +1302,81 @@ def fp_remove(req: Request) -> Response:
     return _redirect_msg("/fp", "해제했습니다." if ok else "해당 항목이 없습니다.", "ok" if ok else "warn")
 
 
-# ------------------------------------------------------------------ AI 연동 (v7.0) — 클로드 · GPT · 제미나이 · 그록
+# ------------------------------------------------------------------ AI 연동 (v7.0) — 클로드 · GPT · 제미나이 · 그록 · (v7.0.4) 로컬 sLLM(LM Studio)
+def _ai_local_card(req: Request, ai, st: dict, is_admin: bool) -> str:
+    """v7.0.4 로컬 sLLM(LM Studio) 연결 화면 — 주소 · 모델 · 토큰 · 한도 · [모델 목록 불러오기] · [연결 확인] · 모델 표 · 준비 순서."""
+    on, url = ai.local_on(), ai.local_url() or ai.LOCAL_URL_DEFAULT
+    models = ai.cached_local_models()
+    llm = [m for m in models if m.get("type") == "llm"]
+    chosen = store.get_setting(f"ai_model_{ai.LOCAL}", "").strip()
+    last = store.get_setting("ai_local_last", "")
+    last_ok = last.startswith("정상")
+    state = (badge("연결 확인됨", "#059669") if last_ok else badge("연결 실패", "#DC2626") if last else badge("아직 확인 안 함", "#9CA3AF"))
+    head = (f'<div class="ai-prov-h" style="--pc:{ai.PROVIDERS[ai.LOCAL]["color"]}"><span class="ai-dot"></span><b>LM Studio 로컬 서버</b> '
+            + (badge("사용", "#059669") if on else badge("꺼짐", "#9CA3AF")) + " " + state + (" " + badge("기본", "#2563EB") if st["provider"] == ai.LOCAL and on else "")
+            + f'</div><p class="muted small ai-local-last">{e(last) if last else "LM Studio 서버를 켠 뒤 [모델 목록 불러오기] → [연결 확인] 을 눌러 주세요."}</p>')
+    steps = ('<ol class="ai-local-steps"><li><b>LM Studio</b> 를 열고 쓸 모델을 내려받아 <b>로드</b>합니다.</li>'
+             '<li>왼쪽 <b>Developer</b> 탭 → <b>Start server</b> 를 켭니다(기본 주소 <code>http://127.0.0.1:1234</code> · 명령으로는 <code>lms server start</code>).</li>'
+             '<li>이 화면에서 주소를 확인하고 <b>[저장]</b> → <b>[모델 목록 불러오기]</b> → 모델 선택 → <b>[연결 확인]</b>.</li>'
+             '<li>위 <b>AI 연동 켜기</b> 가 켜져 있으면 오른쪽 아래 <b>[AI 도우미]</b> 봇창에서 「로컬 sLLM」 을 골라 질문합니다.</li></ol>'
+             '<p class="muted small">LM Studio 가 <b>다른 PC</b> 에 있으면 그 PC 의 LM Studio 에서 <b>Serve on Local Network</b> 를 켜고 사내망 주소(예: http://192.168.0.20:1234)를 적습니다. '
+             '이 PC 와 사내망(10.x · 172.16~31.x · 192.168.x) 주소만 받으며 외부(공인) 주소는 거부합니다. LM Studio 에서 <b>Require Authentication</b> 을 켰다면 API 토큰을 넣어 주세요.</p>')
+    if is_admin:
+        opts = [("", "자동 — 로드된 모델 사용")] + [(m["id"], m["id"] + (" · 로드됨" if m.get("loaded") else "")) for m in llm]
+        if chosen and chosen not in [m["id"] for m in llm]:
+            opts.append((chosen, chosen + " (직접 입력)"))
+        tok_hint = ai.key_hint(ai.LOCAL)
+        form = f"""<form method="post" action="/ai/local/save" class="ai-prov-f ai-local-f">{csrf(req)}
+<label class="pf-ax"><input type="checkbox" name="on" value="1"{" checked" if on else ""}> <b>로컬 sLLM 사용</b> <span class="muted small">(봇창 · 클라이언트 AI 도우미의 제공사 목록에 「로컬 sLLM」 이 나타납니다)</span></label>
+{form_row("서버 주소", inp("url", url, ai.LOCAL_URL_DEFAULT, required=True), "LM Studio 의 Developer 탭에 보이는 주소입니다. 이 PC(127.0.0.1 · localhost) 또는 사내망 주소만 쓸 수 있습니다. 뒤의 /v1 은 적지 않아도 됩니다.")}
+{form_row("모델", select("model", opts, chosen), "[모델 목록 불러오기] 를 누르면 LM Studio 가 가진 대화용 모델이 여기에 나옵니다. '자동' 은 LM Studio 에 로드되어 있는 모델을 씁니다.")}
+{form_row("", inp("model_custom", "", "목록에 없으면 모델 이름을 직접 적기 (예: qwen2.5-7b-instruct)"))}
+{form_row("API 토큰 (선택)", inp("token", "", (tok_hint + "  (바꾸려면 새 토큰 입력 · 비우면 유지)") if tok_hint else "LM Studio 에서 인증을 켠 경우에만", typ="password"), "LM Studio 0.4.0 이상에서 Require Authentication 을 켰을 때만 필요합니다. 이 서버 PC 의 설정 DB 에만 저장됩니다.")}
+<div class="ai-local-nums">{form_row("응답 제한 시간(초)", inp("timeout", str(ai.local_timeout()), "120", typ="number", extra=f'min="{ai.LOCAL_TIMEOUT_MIN}" max="{ai.LOCAL_TIMEOUT_MAX}"'), "로컬 모델은 외부 서비스보다 느릴 수 있어 따로 둡니다. 10~180초.")}
+{form_row("최대 답 길이(토큰)", inp("max_tokens", str(ai.local_max_tokens()), "1500", typ="number", extra=f'min="{ai.LOCAL_TOKENS_MIN}" max="{ai.LOCAL_TOKENS_MAX}"'), "길수록 답이 길어지고 오래 걸립니다. 64~8000.")}
+{form_row("창의성(temperature)", inp("temp", f"{ai.local_temperature():.1f}", "0.3", typ="number", extra='min="0" max="2" step="0.1"'), "낮을수록 일정하고 사실 위주의 답을 냅니다. 보안 안내에는 0.2~0.4 를 권장합니다.")}</div>
+<div class="filters"><button class="btn primary small">저장</button></div></form>
+<div class="filters">{post_btn(req, "/ai/local/models", "모델 목록 불러오기", "ghost")} {post_btn(req, "/ai/test", "연결 확인", "ghost", {"provider": ai.LOCAL})} {post_btn(req, "/ai/default", "기본으로", "ghost", {"provider": ai.LOCAL}) if on and st["provider"] != ai.LOCAL else ""} {post_btn(req, "/ai/clear", "토큰 삭제", "danger", {"provider": ai.LOCAL}, "저장된 API 토큰을 삭제합니다. 계속할까요?") if tok_hint else ""}</div>"""
+    else:
+        form = f'<p class="muted small">주소 {e(url)} · 모델 {e(ai.model_of(ai.LOCAL))} · {"사용" if on else "꺼짐"}</p>'
+    rows = [(e(m["id"]), "대화용" if m.get("type") == "llm" else ("임베딩" if m.get("type") == "embedding" else e(str(m.get("type")))),
+             badge("로드됨", "#059669") if m.get("loaded") else ("-" if m.get("loaded") is None else badge("대기", "#9CA3AF")),
+             f'{int(m.get("ctx") or 0):,}' if m.get("ctx") else "-", e(str(m.get("quant") or "-")),
+             badge("선택됨", "#2563EB") if m["id"] == chosen else "") for m in models]
+    tbl = table(["모델", "종류", "상태", "컨텍스트 길이", "양자화", ""], rows, "아직 불러온 모델이 없습니다 — LM Studio 서버를 켜고 [모델 목록 불러오기] 를 누르세요.")
+    return (f'<div class="ai-local"><div class="ai-prov ai-local-set">{head}{form}</div>'
+            f'<div class="ai-prov ai-local-info"><div class="ai-prov-h"><b>준비 순서</b></div>{steps}<div class="ai-prov-h" style="margin-top:10px"><b>LM Studio 의 모델</b> <span class="muted small">({len(models)}개)</span></div>{tbl}</div></div>')
+
+
+@router.post("/ai/local/save")
+def ai_local_save(req: Request) -> Response:
+    require(req, "settings")
+    from . import ai
+    tok = req.form.get("token", "").strip()
+    if tok and (len(tok) < 4 or any(ch.isspace() for ch in tok)):
+        return _redirect_msg("/ai", "API 토큰 형식이 올바르지 않습니다.", "warn")
+    model = (req.f("model_custom") or req.f("model")).strip()
+    ok, msg = ai.save_local(req.f("url"), req.f("on") == "1", model, tok or None, req.f("timeout"), req.f("max_tokens"), req.f("temp"))
+    if not ok:
+        return _redirect_msg("/ai", "로컬 sLLM 설정을 저장하지 못했습니다 — " + msg, "warn")
+    if ai.local_on() and store.get_setting("ai_provider", "") not in ai.configured():
+        store.set_setting("ai_provider", ai.LOCAL)
+    store.audit("user", req.username, "AI 제공사 설정", target=ai.LOCAL,
+                detail=f"{'사용' if ai.local_on() else '꺼짐'} · {msg} · 모델 {model or '자동'}" + (" · 토큰 변경" if tok else ""), ip=req.ip)
+    return _redirect_msg("/ai", "로컬 sLLM 설정을 저장했습니다. [모델 목록 불러오기] → [연결 확인] 으로 점검하세요.")
+
+
+@router.post("/ai/local/models")
+def ai_local_models(req: Request) -> Response:
+    require(req, "settings")
+    from . import ai
+    if not ai.local_url():
+        return _redirect_msg("/ai", "먼저 서버 주소를 저장하세요.", "warn")
+    ok, msg, _models = ai.refresh_local_models()
+    store.audit("user", req.username, "AI 로컬 모델 목록", target=ai.LOCAL, detail=msg[:200], ip=req.ip, ok=ok)
+    return _redirect_msg("/ai", ("LM Studio 에서 불러왔습니다 — " if ok else "불러오지 못했습니다 — ") + msg, "ok" if ok else "warn")
+
+
 @router.get("/ai")
 def ai_page(req: Request) -> Response:
     require(req, "dashboard")
@@ -1311,6 +1385,8 @@ def ai_page(req: Request) -> Response:
     is_admin = auth.can(req.role, "settings")
     cards = []
     for p in ai.ORDER:
+        if p == ai.LOCAL:                                       # 로컬 sLLM 은 아래 전용 화면에서
+            continue
         info = ai.PROVIDERS[p]
         has = p in st["configured"]
         hint = ai.key_hint(p)
@@ -1336,19 +1412,22 @@ def ai_page(req: Request) -> Response:
         master = f'<p>{"켜짐" if st["enabled"] else "꺼짐"} · 기본 제공사 {e(ai.PROVIDERS[st["provider"]]["short"])} · 모델 {e(st["model"])}</p>'
     n_calls = store.audit_count_action("AI 질의") if hasattr(store, "audit_count_action") else "-"
     head = kpi_row([kpi("AI 연동", "켜짐" if st["enabled"] else "꺼짐", "#059669" if st["enabled"] else "#9CA3AF", f"기본 {ai.PROVIDERS[st['provider']]['short']} · {st['model']}"),
-                    kpi("키 등록 제공사", len(st["configured"]), "#2563EB", " · ".join(ai.PROVIDERS[p]["short"] for p in st["configured"]) or "없음"),
+                    kpi("쓸 수 있는 제공사", len(st["configured"]), "#2563EB", " · ".join(ai.PROVIDERS[p]["short"] for p in st["configured"]) or "없음"),
+                    kpi("로컬 sLLM", "사용" if st.get("local") else "꺼짐", "#7C3AED" if st.get("local") else "#9CA3AF", "LM Studio · 사내망 안에서만"),
                     kpi("클라이언트 허용", "예" if st["client_allowed"] else "아니오", "#2563EB"),
                     kpi("AI 질의 누적", n_calls, "#2563EB", "이용 이력 기준")])
     policy = ("<ul class=\"ai-policy\"><li><b>무엇을 보내나</b> — 사용자가 봇창에 직접 적은 질문과 그 대화의 앞 3턴만. 점검 결과 · 소스 코드 · 파일 경로 · 계정 정보는 프로그램이 자동으로 붙이지 않습니다.</li>"
               "<li><b>어디로</b> — 선택한 제공사의 공식 주소(https 고정)로만. 사내 프록시가 필요하면 서버 PC 의 시스템 프록시 설정을 따릅니다.</li>"
+              "<li><b>로컬 sLLM</b> — LM Studio 주소는 이 PC 와 사내망 주소만 받고, 프록시를 거치지 않으며 다른 주소로 넘기는 응답은 따르지 않습니다. 질문이 사내망 밖으로 나가지 않으므로 폐쇄망에서도 쓸 수 있습니다.</li>"
               "<li><b>기록</b> — 모든 질의는 이용 이력에 제공사 · 모델 · 글자 수 · 소요 · 성공 여부로 남습니다(질문·답 본문은 저장하지 않음).</li>"
               "<li><b>점검과 분리</b> — 점검 엔진은 여전히 네트워크가 차단된 채 돕니다(netguard). AI 연동을 켜도 점검 데이터가 밖으로 나가는 경로는 없습니다.</li>"
               "<li><b>한도</b> — 사용자당 분당 20회 · 질문 4,000자 · 답 8,000자 · 30초. 폐쇄망이면 연결 확인이 실패하는 것이 정상입니다.</li></ul>")
     body = head + card("AI 연동 사용 설정", master, "", "기본은 꺼짐입니다. 공공기관 폐쇄망 운영 원칙상 외부 AI 연결은 기관 보안 담당자의 승인 뒤에 켜 주세요.") + \
-        card("제공사별 API 키 · 모델", '<div class="ai-provs">' + "".join(cards) + "</div>") + \
+        card("로컬 sLLM 연결 — LM Studio", _ai_local_card(req, ai, st, is_admin), "", "이 PC 나 사내망의 LM Studio 로컬 서버에 연결합니다. 인터넷이 없어도 되고 질문이 밖으로 나가지 않습니다.") + \
+        card("외부 제공사 API 키 · 모델", '<div class="ai-provs">' + "".join(cards) + "</div>") + \
         card("보내는 정보 · 기록 · 한도 (정책)", policy) + \
         card("봇창 사용법", "<p>모든 화면 오른쪽 아래 <b>[AI 도우미]</b> 단추를 누르면 오른쪽에 확장 봇창이 열립니다. 질문을 적고 Enter(줄바꿈은 Shift+Enter). 봇창 위에서 제공사를 바꿔 가며 물을 수 있고, [지우기] 로 대화를 비웁니다. 대화는 이 브라우저 안에만 남습니다.</p>")
-    return Response.html(layout(req, "AI 연동", body, "클로드 · GPT · 제미나이 · 그록 — 오른쪽 확장 봇창으로 실시간 질의", wide=True))
+    return Response.html(layout(req, "AI 연동", body, "로컬 sLLM(LM Studio) · 클로드 · GPT · 제미나이 · 그록 — 오른쪽 확장 봇창으로 실시간 질의", wide=True))
 
 
 @router.post("/ai/master")
@@ -1367,7 +1446,7 @@ def ai_save(req: Request) -> Response:
     require(req, "settings")
     from . import ai
     p = req.f("provider")
-    if p not in ai.PROVIDERS:
+    if p not in ai.PROVIDERS or p == ai.LOCAL:
         raise HttpError(400, "알 수 없는 제공사")
     key = req.form.get("key", "").strip()
     if key:
@@ -1399,8 +1478,8 @@ def ai_default(req: Request) -> Response:
     require(req, "settings")
     from . import ai
     p = req.f("provider")
-    if p not in ai.PROVIDERS or not ai.get_key(p):
-        return _redirect_msg("/ai", "키가 등록된 제공사만 기본으로 할 수 있습니다.", "warn")
+    if p not in ai.configured():
+        return _redirect_msg("/ai", "쓸 수 있는(키 등록 · 로컬 sLLM 사용) 제공사만 기본으로 할 수 있습니다.", "warn")
     store.set_setting("ai_provider", p)
     store.audit("user", req.username, "AI 기본 제공사 변경", target=p, ip=req.ip)
     return _redirect_msg("/ai", f"기본 제공사를 {ai.PROVIDERS[p]['short']} 으로 바꿨습니다.")

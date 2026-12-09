@@ -26,7 +26,7 @@ NAV = [
     ("/users", "계정·권한", "users.manage", "admin · 관리자 계정"),
     ("/audit", "이용 이력", "audit.view", "로그인 · 접속 · 작업 기록"),
     ("/errors", "오류·환경", "errors.view", "오류 로그 · 서버 설정"),
-    ("/ai", "AI 연동", "dashboard", "클로드 · GPT · 제미나이 · 그록 — 오른쪽 봇창으로 질의"),
+    ("/ai", "AI 연동", "dashboard", "로컬 sLLM(LM Studio) · 클로드 · GPT · 제미나이 · 그록 — 오른쪽 봇창으로 질의"),
 ]
 
 
@@ -99,7 +99,7 @@ def _aibot_html(req, title: str) -> str:
     from .ai import PROVIDERS
     opts = "".join(f'<option value="{e(p)}"{" selected" if p == st.get("provider") else ""}>{e(PROVIDERS[p]["short"])} · {e(ai.model_of(p))}</option>' for p in provs) if provs else '<option value="">제공사 없음</option>'
     note = ("" if st.get("enabled") and provs else
-            '<div class="aibot-off">AI 연동이 꺼져 있거나 제공사 키가 없습니다. <a href="/ai">[AI 연동]</a> 에서 시스템 관리자가 켤 수 있습니다. 켜기 전에는 아무것도 밖으로 보내지 않습니다.</div>')
+            '<div class="aibot-off">AI 연동이 꺼져 있거나 쓸 수 있는 제공사(로컬 sLLM · API 키)가 없습니다. <a href="/ai">[AI 연동]</a> 에서 시스템 관리자가 켤 수 있습니다. 켜기 전에는 아무것도 밖으로 보내지 않습니다.</div>')
     return (f'<button type="button" id="aibot-fab" class="aibot-fab" aria-controls="aibot" aria-expanded="false" title="AI 도우미 열기">🤖 AI 도우미</button>'
             f'<aside id="aibot" class="aibot closed" data-enabled="{1 if st.get("enabled") and provs else 0}" data-csrf="{e((req.user or {}).get("csrf", ""))}" data-context="{e(title)}" aria-label="AI 도우미 봇창">'
             f'<div class="aibot-h"><b>AI 도우미</b><select id="aibot-prov" aria-label="제공사">{opts}</select>'

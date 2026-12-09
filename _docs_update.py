@@ -425,6 +425,60 @@ SPEC_OPS_703 = {
     ],
 }
 
+# ------------------------------------------------------------------ contents (v7.0.4) — 로컬 sLLM (LM Studio) 연결
+SPEC_HIST_ROW_704 = ("3.1", V7_DATE, "v7.0.4 반영 — 6-0-5 로컬 sLLM 연결(LM Studio · OpenAI 호환 · 이 PC/사내망 주소만) · 11-3 로컬 sLLM 신뢰 경계 · 부록 D 7.0.4")
+VER_HIST_ROW_704 = ("7.0.4", V7_DATE,
+                    "AI 도우미에 로컬 sLLM(LM Studio) 연결 추가. ① [12 AI 연동] 맨 위 '로컬 sLLM 연결 — LM Studio' 화면: 사용 켬/끔 · 서버 주소(기본 http://127.0.0.1:1234) · 모델 선택(자동 = 로드된 모델) · API 토큰(선택) · 응답 제한 시간 · 최대 답 길이 · temperature · [모델 목록 불러오기] · [연결 확인] · [기본으로] · LM Studio 모델 표(종류 · 로드 상태 · 컨텍스트 길이 · 양자화) · 준비 순서 안내. "
+                    "② server/ai.py: 제공사 local — GET /api/v1/models(없으면 /v1/models) · POST /v1/chat/completions · 주소는 루프백/사설망만(저장·호출 때 모두 확인 · 이름은 확인한 사설 주소로 직접 접속) · 프록시 미사용 · 리다이렉트 거부 · <think> 블록 제거 · 한도(10~180초 · 64~8000토큰). "
+                    "③ 봇창 · 클라이언트 AI 도우미의 제공사 목록에 「로컬 sLLM」 표시(클라이언트 대기 시간 200초) · 기본 제공사가 못 쓰게 되면 쓸 수 있는 첫 제공사로.",
+                    "단위 43종(주소 18 · 모델 목록 · 토큰 · 리다이렉트 · 시간 초과 · think) · 가짜 LM Studio 서버로 화면 E2E · 게이트 12/12 · selfaudit · 리허설 빌드 · PC 검증")
+SPEC_6_0_5 = [
+    ("h", "6-0-5. 로컬 sLLM 연결 — LM Studio (v7.0.4 · 메뉴 12 맨 위)"),
+    ("p", "외부 AI 제공사를 쓸 수 없는 폐쇄망에서도 AI 도우미를 쓰도록, 서버가 LM Studio 의 로컬 서버(OpenAI 호환 API · 기본 http://127.0.0.1:1234)에 붙는다. LM Studio 는 이 서버 PC 또는 사내망의 다른 PC 에 있을 수 있다(그 PC 에서 Serve on Local Network 사용). 제공사 id 는 local 이며 봇창 · 클라이언트 AI 도우미에는 「로컬 sLLM」 으로 보인다."),
+    ("p", "설정(store.settings): ai_local_on · ai_local_url · ai_model_local(비우면 자동) · ai_key_local(선택 · 가림 저장) · ai_local_timeout(10~180초 · 기본 120) · ai_local_max_tokens(64~8000 · 기본 1500) · ai_local_temp(0~2 · 기본 0.3) · ai_local_models(불러온 목록) · ai_local_last(마지막 확인 결과). "
+          "경로: POST /ai/local/save · POST /ai/local/models(모델 목록 불러오기) · POST /ai/test(provider=local · 목록 확인 뒤 짧은 질문) · POST /ai/default · POST /ai/clear(토큰 삭제) — 모두 settings 권한(admin) · 이용 이력 기록."),
+    ("p", "호출(ai._local_call): ① 모델 목록은 LM Studio 자체 API GET /api/v1/models(종류 llm/embedding · loaded_instances · max_context_length · quantization)를 먼저 보고, 없으면 OpenAI 호환 GET /v1/models 로 대신한다. ② 질의는 POST /v1/chat/completions(model · messages[system + 앞 3턴 + 질문] · max_tokens · temperature · stream=false) → choices[0].message.content. 모델을 고르지 않았으면 로드된 대화용 모델 → 목록의 첫 대화용 모델. 추론 모델의 <think>…</think> 는 답에서 뺀다. 인증을 켠 LM Studio(0.4.0+)에는 Authorization: Bearer 토큰을 보낸다."),
+    ("p", "주소 통제(ai.check_local_url): http(s) 만 · 계정/질의/조각/경로 불가(/v1 은 떼어 줌) · 호스트가 루프백 또는 사설망(10/8 · 172.16/12 · 192.168/16 · fc00::/7)일 때만 허용 — 공인 · 링크로컬(169.254/16) · CGNAT(100.64/10) · 미지정 주소는 거부. 이름으로 적으면 풀리는 주소 전부가 사설망이어야 하고, 호출할 때 다시 확인한 사설 주소로 직접 붙는다(확인과 접속 사이에 주소가 바뀌는 것 방지). 시스템 프록시를 쓰지 않고(ProxyHandler({})) 리다이렉트를 따르지 않는다(_NoRedirect)."),
+    ("img", (IMG / "v7_ai_local.png", "그림 6-0-10. (v7.0.4) 로컬 sLLM 연결 — LM Studio 설정 · 준비 순서 · 모델 표 (시험용 서버로 찍은 예시 화면)")),
+]
+SPEC_11_3_704 = [
+    ("p", "v7.0.4 로컬 sLLM 의 신뢰 경계: 질문은 서버 PC 에서 관리자가 정한 루프백/사설망 주소의 LM Studio 로만 가며 인터넷으로 나가는 경로가 없다(공인 주소 거부 · 프록시 미사용 · 리다이렉트 거부). 보내는 것은 외부 제공사와 같이 사용자가 직접 적은 질문과 앞 3턴뿐이고 점검 결과 · 소스는 붙이지 않는다. 주소를 정할 수 있는 사람은 admin 뿐이므로 서버가 사내망의 다른 서비스에 요청을 보내게 하는 악용은 admin 권한을 전제로 하며, 요청 경로는 /api/v1/models · /v1/models · /v1/chat/completions 로 고정이고 응답 본문은 답 글자(최대 8,000자)와 오류 요약(200자)만 화면에 나온다. LM Studio 를 사내망에 열 때는 Require Authentication(API 토큰)을 켜는 것을 권장한다."),
+]
+MANUAL_SERVER_SEC_704 = [
+    ("h", "14-1. 로컬 sLLM 연결 — LM Studio (v7.0.4)"),
+    ("p", "인터넷이 없는 폐쇄망에서도 AI 도우미를 쓸 수 있습니다. PC 에 설치한 LM Studio 의 로컬 서버에 연결하면 질문이 이 PC(또는 사내망) 안에서만 처리되고 밖으로 나가지 않습니다. 설정은 메뉴 [12 AI 연동] 맨 위의 '로컬 sLLM 연결 — LM Studio' 에서 합니다(admin)."),
+    ("p", "① LM Studio 를 열고 쓸 모델을 내려받아 로드합니다. ② LM Studio 왼쪽 Developer 탭에서 Start server 를 켭니다(기본 주소 http://127.0.0.1:1234). ③ 이 화면에서 [로컬 sLLM 사용] 을 체크하고 서버 주소를 확인한 뒤 [저장]. ④ [모델 목록 불러오기] 를 누르면 LM Studio 가 가진 모델이 표와 선택 상자에 나옵니다. 모델을 고르고 [저장] — '자동' 으로 두면 LM Studio 에 로드되어 있는 모델을 씁니다. ⑤ [연결 확인] 을 눌러 '연결 확인 정상' 이 나오면 끝입니다. ⑥ 위쪽 [AI 연동 켜기] 가 켜져 있어야 봇창에서 쓸 수 있습니다."),
+    ("p", "LM Studio 가 다른 PC 에 있으면 그 PC 의 LM Studio 에서 Serve on Local Network 를 켜고 사내망 주소(예: http://192.168.0.20:1234)를 적습니다. 주소는 이 PC(127.0.0.1 · localhost)와 사내망(10.x · 172.16~31.x · 192.168.x)만 받고 외부(공인) 주소는 거부합니다. LM Studio 에서 Require Authentication 을 켰다면 API 토큰 칸에 토큰을 넣습니다(선택)."),
+    ("p", "응답 제한 시간(10~180초 · 기본 120) · 최대 답 길이(토큰) · 창의성(temperature · 기본 0.3)을 조절할 수 있습니다. 로컬 모델은 PC 성능에 따라 답이 늦을 수 있으니, 시간 초과가 나면 더 작은 모델을 쓰거나 제한 시간을 늘리세요. 외부 제공사와 같이 보내는 것은 직접 적은 질문과 앞 3턴뿐이며 모든 질의는 [10 이용 이력] 에 남습니다(본문은 저장 안 함)."),
+    ("img", (IMG / "v7_ai_local.png", "그림 14-3. (v7.0.4) 로컬 sLLM 연결 — LM Studio 설정 · 준비 순서 · 모델 표 (예시 화면)")),
+    ("img", (IMG / "v7_ai_local_bot.png", "그림 14-4. (v7.0.4) 봇창에서 「로컬 sLLM」 으로 질문한 모습 (예시 화면)")),
+]
+MANUAL_SERVER_OPS_704 = {
+    "cell_set": [
+        (_MENU_H, "12 AI 연동", 1, "로컬 sLLM(LM Studio · 이 PC/사내망 · 인터넷 불필요) 연결 · 클로드 · GPT · 제미나이 · 그록의 API 키 · 모델 등록 · [연결 확인] · 사용 켬/끔 · 클라이언트 허용 · 오른쪽 확장 봇창(기본 꺼짐 · 직접 적은 질문만 전송)"),
+        (_SET_H, "AI 연동", 1, "사용 켬/끔 · 기본 제공사 · 클라이언트 허용 · 로컬 sLLM(LM Studio) 주소 · 모델 · 한도 — [12 AI 연동] 화면에서 바꿈(키 · 토큰은 서버에만 보관)"),
+    ],
+    "after": [
+        ("AI 도우미가 답하지 않으면", [
+            ("p", "로컬 sLLM 이 답하지 않으면: ① LM Studio 의 Developer 탭에서 서버가 켜져 있는지(Start server) ② 주소 · 포트가 맞는지 ③ 모델이 로드되어 있는지 ④ '초 안에 답하지 않았습니다' 면 제한 시간을 늘리거나 작은 모델로 ⑤ 'HTTP 401' 이면 API 토큰을 확인합니다. [모델 목록 불러오기] 가 되면 서버 연결은 정상입니다."),
+        ]),
+    ],
+}
+MANUAL_CLIENT_OPS_704 = {
+    "after": [
+        ("머리글의 [🤖 AI 도우미]", [
+            ("p", "(v7.0.4) 서버 관리자가 로컬 sLLM(LM Studio)을 연결해 두면 제공사 목록에 「로컬 sLLM」 이 나타납니다. 이때 질문은 서버를 거쳐 사내망의 LM Studio 로만 가며 인터넷으로 나가지 않습니다. 로컬 모델은 답이 늦을 수 있어 최대 3분쯤 기다립니다."),
+        ]),
+    ],
+    "rows": [
+        (_FAQ_H, ("AI 도우미 답이 아주 늦거나 시간 초과", "로컬 sLLM 은 서버 PC 성능에 따라 느릴 수 있습니다. 질문을 짧게 하거나 서버 관리자에게 더 작은 모델 · 제한 시간 조정을 요청하세요.")),
+    ],
+}
+GUIDE_SEC_704 = [
+    ("h", "2-5. (v7.0.4) 로컬 sLLM(LM Studio)을 붙이려면"),
+    ("p", "인터넷 없이 AI 도우미를 쓰는 방법입니다. ① 서버 PC(또는 사내망의 다른 PC)에 LM Studio 를 설치하고 모델을 내려받아 로드 ② LM Studio 의 Developer 탭 → Start server(기본 http://127.0.0.1:1234) ③ 서버 화면 [12 AI 연동] 맨 위 '로컬 sLLM 연결 — LM Studio' 에서 [로컬 sLLM 사용] 체크 · 주소 확인 · [저장] → [모델 목록 불러오기] → 모델 선택 → [연결 확인] ④ [AI 연동 켜기]. 다른 PC 의 LM Studio 를 쓰려면 그쪽에서 Serve on Local Network 를 켜고 사내망 주소를 적습니다. 외부(공인) 주소는 받지 않습니다. 자세한 내용은 서버 사용 설명서 14-1."),
+]
+
 # 버전별 갱신 내용. spec_sections · manual 항목은 (기준 제목의 앞부분, 끼울 내용, 제목 수준) — 기준 제목 '앞' 에 끼운다.
 RELEASES = {
     "7.0.1": {
@@ -458,6 +512,14 @@ RELEASES = {
         "manual_server": [], "manual_server_after": [], "manual_server_ops": MANUAL_SERVER_OPS_703,
         "manual_client": [], "manual_client_ops": MANUAL_CLIENT_OPS_703,
         "guide": [], "guide_ops": GUIDE_OPS_703,
+        "slide": None,
+    },
+    "7.0.4": {
+        "spec_hist": SPEC_HIST_ROW_704, "ver_hist": VER_HIST_ROW_704,
+        "spec_sections": [("6-1.", SPEC_6_0_5), ("11-4.", SPEC_11_3_704)], "spec_heading_edits": [], "api_rows": [],
+        "manual_server": [("부록 A.", MANUAL_SERVER_SEC_704, 2)], "manual_server_after": [], "manual_server_ops": MANUAL_SERVER_OPS_704,
+        "manual_client": [], "manual_client_ops": MANUAL_CLIENT_OPS_704,
+        "guide": [("3. 클라이언트 설치", GUIDE_SEC_704, 2)],
         "slide": None,
     },
 }
@@ -623,11 +685,12 @@ def _save(doc_or_prs, dst: Path) -> None:
 
 
 def _already(doc, items) -> bool:
-    """끼우려는 절의 제목이 문서에 이미 있으면 True — 같은 버전으로 두 번 실행해도 절이 중복되지 않게."""
+    """끼우려는 절의 제목(제목이 없으면 첫 문단의 앞부분)이 문서에 이미 있으면 True — 같은 판으로 두 번 실행해도 겹치지 않게."""
     for kind, val in items:
         if kind == "h":
             return _find_par(doc, val) is not None
-    return False
+    first = next((v for k, v in items if k == "p"), "")
+    return bool(first) and any(first[:30] in p_.text for p_ in doc.paragraphs)
 
 
 def _before(doc, heading_prefix: str):
