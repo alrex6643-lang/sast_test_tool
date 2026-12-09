@@ -205,3 +205,7 @@ body.aibot-open .content{padding-right:calc(min(420px,100vw) + 12px)}
 .ai-dot{width:12px;height:12px;border-radius:50%;background:var(--pc,#6B7280);display:inline-block}
 .ai-master{display:flex;flex-direction:column;gap:10px;align-items:flex-start}
 .ai-policy{margin:0;padding-left:18px;line-height:1.7}
+
+/* v7.0.2 관리자 계정 복구 화면 */
+.rec-h{font-size:16px;margin:18px 0 6px;padding-top:12px;border-top:1px solid #E3E8F0}
+.rec-path code{display:block;background:#F4F6FA;border:1px solid #E3E8F0;border-radius:8px;padding:8px 10px;font-size:12.5px;word-break:break-all}

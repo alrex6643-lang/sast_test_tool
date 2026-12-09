@@ -8,7 +8,8 @@ v6 까지 쓰던 문서 생성기(Node docx 스크립트)가 개발 환경과 �
   · 발표자료 PPTX: 버전 문자열 교체 + 'v7.0.1 새 기능' 슬라이드 추가
   · 파일 이름의 버전도 바꿔 저장하고 옛 파일은 지운다(프로그램 폴더에는 최신만)
 
-사용 : python _docs_update.py  [--from 6.9.0] [--to 7.0.1]
+사용 : python _docs_update.py --from 7.0.1 --to 7.0.2      (버전별 내용은 아래 RELEASES 에 추가)
+      같은 파일 이름으로 갱신되는 경우(매뉴얼 v7.0 → v7.0)도 안전하다 — 임시 파일에 쓴 뒤 바꿔 넣고, 이름이 바뀐 옛 파일만 지운다.
 """
 from __future__ import annotations
 
@@ -59,20 +60,66 @@ def _replace_everywhere(doc, pairs, body_limit: int = 0) -> int:
     return n
 
 
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _is_plain(el) -> bool:
+    """본문 서식의 본보기로 쓸 수 있는 문단인가 — 제목 · 목록 · 가운데 정렬 · 짧은 줄(캡션 등)은 제외."""
+    if not el.tag.endswith("}p"):
+        return False
+    ppr = el.find(_W + "pPr")
+    if ppr is not None:
+        st = ppr.find(_W + "pStyle")
+        if st is not None and st.get(_W + "val") not in ("a", "Normal"):
+            return False
+        if ppr.find(_W + "numPr") is not None:
+            return False
+        jc = ppr.find(_W + "jc")
+        if jc is not None and jc.get(_W + "val") == "center":
+            return False
+    text = "".join(t.text or "" for t in el.iter(_W + "t"))
+    return len(text.strip()) >= 30 and el.find(".//" + _W + "drawing") is None
+
+
+def _body_ppr(el):
+    """el 에서 가까운 본문 문단의 문단 서식(pPr) 사본 — 앞쪽을 먼저, 없으면 뒤쪽. 없으면 None(기본 서식)."""
+    for step in ("getprevious", "getnext"):
+        cur = el
+        while cur is not None:
+            if _is_plain(cur):
+                ppr = cur.find(_W + "pPr")
+                return copy.deepcopy(ppr) if ppr is not None else None
+            cur = getattr(cur, step)()
+    return None
+
+
 def _insert_after(doc, anchor_p, texts, style_h=None, images=()):
-    """anchor 문단 뒤에 (제목 · 문단들 · 그림+캡션) 을 차례로 끼운다. 새 문단은 anchor 의 서식(Normal)을 따른다."""
+    """anchor 문단 뒤에 (제목 · 문단들 · 그림+캡션) 을 차례로 끼운다.
+    본문은 가까운 본문 문단의 서식을 본뜨고, 제목은 제목 스타일만 쓴다(anchor 가 제목 · 목록이어도 서식이 번지지 않게)."""
+    from docx.oxml import OxmlElement
     from docx.shared import Mm
+    from docx.text.paragraph import Paragraph
     cur = anchor_p
     out = []
+    body_ppr = _body_ppr(anchor_p._p)
+    normal = _style(doc, "Normal")
 
-    def _new_par(text, style):
+    img_ppr = None                                    # 그림 문단은 문서의 기존 그림 문단(가운데 정렬 · 줄 간격 자동) 서식을 따른다
+    for el in doc.element.body.iter(_W + "p"):
+        ppr = el.find(_W + "pPr")
+        if el.find(".//" + _W + "drawing") is not None and ppr is not None and ppr.find(_W + "pStyle") is None \
+                and ppr.find(_W + "jc") is not None:
+            img_ppr = ppr
+            break
+
+    def _new_par(text, style, body=True, ppr=None):
         nonlocal cur
-        p = copy.deepcopy(anchor_p._p)
-        for child in list(p):
-            if child.tag.endswith("}r") or child.tag.endswith("}hyperlink"):
-                p.remove(child)
+        p = OxmlElement("w:p")
+        if ppr is not None:
+            p.append(copy.deepcopy(ppr))
+        elif body and body_ppr is not None:
+            p.append(copy.deepcopy(body_ppr))
         cur._p.addnext(p)
-        from docx.text.paragraph import Paragraph
         np_ = Paragraph(p, anchor_p._parent)
         if style is not None:
             np_.style = style
@@ -84,19 +131,41 @@ def _insert_after(doc, anchor_p, texts, style_h=None, images=()):
 
     for kind, val in texts:
         if kind == "h":
-            _new_par(val, style_h)
+            _new_par(val, style_h, body=False)
         elif kind == "p":
-            _new_par(val, _style(doc, "Normal") or anchor_p.style)
+            _new_par(val, normal)
         elif kind == "img":
             path, cap = val
             if Path(path).is_file():
-                ip = _new_par("", _style(doc, "Normal") or anchor_p.style)
-                ip.add_run().add_picture(str(path), width=Mm(155))
-                cp = _new_par(cap, _style(doc, "Normal") or anchor_p.style)
+                ip = _new_par("", normal, body=False, ppr=img_ppr)
+                pic = ip.add_run().add_picture(str(path), width=Mm(155))
+                if pic.height > Mm(125):                   # 세로로 긴 화면은 높이 125mm 에 맞춘다(한 쪽을 다 차지하지 않게)
+                    pic.width, pic.height = int(pic.width * Mm(125) / pic.height), Mm(125)
+                cp = _new_par(cap, normal)
                 for r in cp.runs:
                     r.font.size = __import__("docx.shared", fromlist=["Pt"]).Pt(9)
                     r.italic = True
     return out
+
+
+def _restyle(doc, block, items, style_h) -> None:
+    """옮긴 절의 문단 서식을 다시 맞춘다(이전 판에서 제목 서식을 물려받은 본문 바로잡기)."""
+    from docx.text.paragraph import Paragraph
+    kinds = []
+    for kind, val in items:
+        kinds += ["h"] if kind == "h" else (["p"] if kind == "p" else (["p", "p"] if Path(val[0]).is_file() else []))
+    normal = _style(doc, "Normal")
+    for el, kind in zip(block, kinds):
+        if kind != "p" or not el.tag.endswith("}p"):
+            continue
+        old = el.find(_W + "pPr")
+        if old is not None:
+            el.remove(old)
+        tmpl = _body_ppr(block[0].getprevious()) if block[0].getprevious() is not None else None
+        if tmpl is not None:
+            el.insert(0, tmpl)
+        if normal is not None:
+            Paragraph(el, doc._body).style = normal
 
 
 def _style(doc, name: str):
@@ -119,6 +188,8 @@ def _find_par(doc, startswith: str, heading_only: bool = True):
 
 
 def _add_table_row(table, values):
+    if any(r.cells[0].text.strip() == str(values[0]).strip() for r in table.rows):
+        return None                                   # 같은 판을 두 번 실행해도 행이 겹치지 않게
     row = table.add_row()
     for c, v in zip(row.cells, values):
         c.text = ""
@@ -162,8 +233,8 @@ SPEC_6_0_3 = [
     ("p", "server/ai.py 가 네 제공사(Anthropic Claude · OpenAI GPT · Google Gemini · xAI Grok)의 공식 API 를 표준 라이브러리 urllib 로 호출한다(주소 고정 목록 · https 만 · 30초 · 답 1,500 토큰). 화면 [12 AI 연동](/ai)에서 제공사별 API 키(설정 DB 에 가림 저장 · 끝 4자리만 표시) · 모델(목록 또는 직접 입력) · [연결 확인] · [기본으로] · [키 삭제]를 다루고, 사용 설정으로 [AI 연동 켜기](기본 꺼짐) · [클라이언트 허용] · ['현재 화면 이름' 포함] 을 둔다. 설정은 admin(settings 권한)만, 봇창 사용은 로그인한 모든 역할."),
     ("p", "봇창: html.layout 이 모든 화면에 <aside id=aibot> 와 [🤖 AI 도우미] 떠 있는 단추를 넣고, app.js 가 열고 닫기(상태는 sessionStorage) · 제공사 선택 · Enter 전송 · 코드 블록 표시(DOM 노드로만 · innerHTML 미사용) · 앞 3턴 동반 전송을 처리한다. 요청은 POST /ai/chat(폼 · _csrf) → JSON {ok, answer, provider, model, ms}. 서버는 사용자당 분당 20회 · 질문 4,000자 · 답 8,000자를 제한하고 모든 호출을 audit('AI 질의' · 제공사/모델 · 글자 수 · 소요 · 성공 여부 · 본문 없음)에 남긴다."),
     ("p", "클라이언트: 머리글 [🤖 AI 도우미] → 오른쪽 QDockWidget(client/ui/aidock.py). 키 없이 서버의 /api/v1/ai/status · /api/v1/ai/chat(클라이언트 토큰 인증)을 거치며, 서버가 '클라이언트 허용' 을 켠 경우에만 동작하고 점검 중(netguard)에는 보류한다. 개발용 모의 응답(SCANNER_AI_STUB=1)은 소스 실행에서만 동작하고 exe 에서는 무시된다."),
-    ("img", (IMG / "v7_ai_settings.png", "그림 6-0-3. (v7.0) AI 연동 설정 — 사용 설정 · 제공사 4종 키·모델 · 정책")),
-    ("img", (IMG / "v7_ai_bot.png", "그림 6-0-3-1. (v7.0) 오른쪽 확장 봇창 — 제공사 선택 · 질문/답 · 기록 안내")),
+    ("img", (IMG / "v7_ai_settings.png", "그림 6-0-7. (v7.0) AI 연동 설정 — 사용 설정 · 제공사 4종 키·모델 · 정책")),
+    ("img", (IMG / "v7_ai_bot.png", "그림 6-0-8. (v7.0) 오른쪽 확장 봇창 — 제공사 선택 · 질문/답 · 기록 안내")),
 ]
 SPEC_11_3 = [
     ("p", "v7.0 AI 연동 보안 정책: 외부 AI 연결은 폐쇄망 원칙의 예외이므로 가장 보수적으로 설계했다 — 기본 꺼짐(켜기 전에는 어떤 요청도 나가지 않음) · admin 만 설정 · 키는 서버 PC 설정 DB 에만(가림 저장 · 클라이언트 미전달) · 보내는 내용은 사용자가 직접 적은 질문과 앞 3턴뿐(점검 결과 · 소스 · 경로 · 계정 자동 포함 없음) · 제공사 주소 고정(https) · 사용자당 분당 20회 · 모든 호출 이용 이력 기록(본문 미저장) · 점검 프로세스는 여전히 netguard 로 네트워크 차단. 공공기관 운영 시 기관 보안 담당자 승인 뒤 켜도록 화면에 안내한다."),
@@ -186,147 +257,289 @@ GUIDE_SEC = [
 ]
 
 
+# ------------------------------------------------------------------ contents (v7.0.2) — 관리자 계정 복구
+SPEC_HIST_ROW_702 = ("2.9", V7_DATE, "v7.0.2 반영 — 6-0-4 관리자 계정 복구(서버 PC · 1회용 복구 코드 파일 · /recover) · 11-3 복구 절차 보안 · 부록 D 7.0.2")
+VER_HIST_ROW_702 = ("7.0.2", V7_DATE,
+                    "① 관리자 계정 복구: 로그인 화면 [관리자 계정·비밀번호를 잊었나요?] → /recover(서버 PC 의 localhost 에서만 · Host/Origin 검사) → [복구 코드 만들기](1회용 10자리 코드를 data_server\\관리자복구코드.txt 에만 기록 · DB 에는 SHA-256 · 10분 · 5회) → 코드 · 관리자 아이디 · 새 비밀번호 입력 → 재설정(잠금 해제 · 세션 전부 종료 · 이용 이력 · 알림). 지금까지는 data_server 폴더를 지워야 했음. "
+                    "② GitHub올리기.bat: 커밋 메시지 입력 · 창 유지 + 로그 파일 · 같은 내용이면 생략 · 합쳐지지 않으면 강제 푸시 없이 중단 · 작성자 정보 하드코딩 제거(G12). ③ _docs_update.py 같은 이름 갱신 안전화.",
+                    "단위 9종 · HTTP 접근 통제(다른 IP · Host 위조 · Origin 불일치 403) · 게이트 12/12 · selfaudit · 리허설 빌드 · PC 검증")
+SPEC_6_0_4 = [
+    ("h", "6-0-4. 관리자 계정 복구 — 비밀번호를 잊었을 때 (v7.0.2 · /recover)"),
+    ("p", "비밀번호는 PBKDF2-HMAC-SHA256 해시로만 저장하므로 원래 값을 '찾아' 줄 수는 없다. 대신 서버 PC 를 직접 다룰 수 있는 사람(= 데이터 폴더의 파일을 읽을 수 있는 사람)이 새 비밀번호로 다시 정하게 한다. v7.0.1 까지는 data_server 폴더를 지우고 처음부터 다시 시작해야 해서 점검 결과 · 설정 · 이력을 모두 잃었다."),
+    ("p", "흐름: 로그인 화면 [관리자 계정·비밀번호를 잊었나요?] → GET /recover → ① POST /recover/code: auth.issue_recovery_code() 가 헷갈리는 글자를 뺀 32자 알파벳으로 10자리 코드(2^50)를 만들어 data_server\\관리자복구코드.txt 에 코드 · 관리자 아이디 목록 · 만료 시각을 적고, 설정에는 SHA-256 해시 · 만료 · 시도 횟수만 둔다(응답 본문 · 로그 · 이용 이력에 코드 없음). "
+          "② POST /recover/reset: 코드(대소문자 · 공백 · 하이픈 무시 · hmac.compare_digest) → 관리자 아이디(역할 admin 만) → 비밀번호 규칙(9자 이상 · 2종류 이상) 순으로 확인하고 auth.set_password 로 재설정한다(실패 횟수 · 잠금 해제 · 비활성 계정 활성화 · 그 계정의 세션 전부 삭제). 코드는 10분 · 5회 · 1회용이며 성공 · 만료 · 5회 실패 때 파일과 설정을 지운다."),
+    ("p", "접근 통제(views._recover_allowed): 접속 IP 가 루프백(127.0.0.1 · ::1)이고 Host 머리글이 localhost/127.0.0.1/[::1] 일 때만 허용(다른 이름이 127.0.0.1 로 풀리는 DNS 재지정 방어) · POST 는 Origin 이 있으면 Host 와 같아야 함(다른 사이트가 대신 보내는 요청 방어) · 그 밖은 안내 화면과 403(기존 인증 실패 속도 제한 대상). 초기 설정 전이면 /setup 으로 보낸다. 코드 발급 · 실패 · 성공은 audit 에 남고 events 로 로그인 중인 관리자 화면에 알린다."),
+    ("img", (IMG / "v7_recover.png", "그림 6-0-9. (v7.0.2) 관리자 계정 복구 화면 — ① 복구 코드 만들기(파일에만 기록) ② 코드 · 아이디 · 새 비밀번호")),
+]
+SPEC_11_3_702 = [
+    ("p", "v7.0.2 관리자 계정 복구의 신뢰 경계: 복구 권한의 근거는 '서버 PC 의 데이터 폴더를 읽을 수 있음' 이다(그 권한이 있으면 DB 파일 자체도 다룰 수 있으므로 새 권한을 주는 것이 아니다). 원격에서는 화면조차 열리지 않고, 서버 PC 안의 다른 프로그램이나 다른 웹 사이트가 localhost 로 요청을 보내더라도 코드 파일을 읽지 못하면 재설정할 수 없다. 서버 PC 에 같은 PC 의 요청으로 보이게 하는 중계 프로그램(리버스 프록시)을 두는 구성에서는 Host 검사와 코드 파일이 마지막 방어선이므로 data_server 폴더의 접근 권한을 관리자 계정으로 제한할 것."),
+]
+MANUAL_SERVER_SEC_702 = [
+    ("h", "3-1. 관리자 비밀번호(아이디)를 잊었을 때 (v7.0.2)"),
+    ("p", "저장된 비밀번호는 복원할 수 없어 알려 드릴 수 없습니다. 대신 서버 PC 에서 새 비밀번호로 다시 정합니다. 점검 결과 · 설정 · 이력은 그대로 남습니다(예전처럼 data_server 폴더를 지울 필요가 없습니다)."),
+    ("p", "① 서버 PC 의 브라우저에서 로그인 화면(http://localhost:8443/login) 아래 [관리자 계정·비밀번호를 잊었나요?] 를 누릅니다. ② [복구 코드 만들기] 를 누르면 서버가 1회용 코드를 data_server\\관리자복구코드.txt 파일에만 적습니다. ③ 그 파일을 메모장으로 열어 복구 코드와 관리자 아이디를 확인합니다. ④ 화면에 복구 코드 · 관리자 아이디 · 새 비밀번호(9자 이상 · 영문·숫자·특수문자 중 2종류 이상)를 넣고 [새 비밀번호로 정하기] → 새 비밀번호로 로그인."),
+    ("p", "코드는 10분 동안 · 5회까지 입력할 수 있고 한 번 쓰면 없어집니다. 이 화면은 서버 PC 의 localhost 주소에서만 열립니다(다른 PC 에서는 안내만 보입니다). 다시 정하면 그 계정의 잠금이 풀리고 열려 있던 로그인은 모두 끊기며, [10 이용 이력] 에 기록됩니다. 직접 요청하지 않았는데 관리자복구코드.txt 가 생겼다면 누군가 서버 PC 에서 복구를 시도한 것이니 이용 이력을 확인하세요. 운영 관리자 · 조회 계정의 비밀번호는 시스템 관리자가 [9 계정·권한] 에서 초기화합니다."),
+    ("img", (IMG / "v7_recover.png", "그림 3-1. (v7.0.2) 관리자 계정 복구 화면")),
+]
+GUIDE_SEC_702 = [
+    ("h", "2-4. (v7.0.2) 관리자 비밀번호를 잊었을 때"),
+    ("p", "서버 PC 의 브라우저에서 http://localhost:8443/login → [관리자 계정·비밀번호를 잊었나요?] → [복구 코드 만들기] → data_server\\관리자복구코드.txt 를 열어 코드와 아이디 확인 → 새 비밀번호 입력. 데이터는 그대로 유지됩니다. 자세한 내용은 서버 사용 설명서 3-1."),
+]
+
+# 버전별 갱신 내용. spec_sections · manual 항목은 (기준 제목의 앞부분, 끼울 내용, 제목 수준) — 기준 제목 '앞' 에 끼운다.
+RELEASES = {
+    "7.0.1": {
+        "spec_hist": SPEC_HIST_ROW, "ver_hist": VER_HIST_ROW,
+        "spec_sections": [("5. 점검 엔진", SPEC_4_9), ("6. 기능 정의", SPEC_5_X), ("6-1.", SPEC_6_0_3), ("11-4.", SPEC_11_3)],
+        "spec_heading_edits": [("6-0-1.", "메뉴 11개)", "메뉴 11개 → v7.0 12개: AI 연동 추가)")],
+        "api_rows": [("GET /api/v1/ai/status (v7.0)", "-", "allowed · provider · providers[{id,name,model}] (키는 내려가지 않음)", "토큰 · 승인 상태"),
+                     ("POST /api/v1/ai/chat (v7.0)", "q · history[…] · provider · user", "ok · answer · provider · model · ms (서버가 제공사에 대신 질의 · 서버 '클라이언트 허용' 시만 · audit)", "토큰 · 승인 상태")],
+        "manual_server": [("부록 A.", MANUAL_SERVER_SEC, 1)], "manual_server_after": [("[프로필 · 룰셋 구성] 에서", MANUAL_SERVER_RULES_P)],
+        "manual_client": [("8. 도움말", MANUAL_CLIENT_SEC, 2)], "guide": [("3. 클라이언트 설치", GUIDE_SEC, 2)],
+        "slide": ("v7.0.1 파이널 — 무엇이 달라졌나",
+                  ["엔진 속도 +41% (58,108 → 82,212 줄/초) — 리터럴 str.find 프리필터 · 결과 동일(G3·G4)",
+                   "오탐 차단 — 컴파일 타임 상수식 · 파일 수준 상수(static final · 모듈 상수 · const) 판정 · 회귀 코퍼스 3종 추가(G9 10개)",
+                   "[⟳ 최신 지표 확인·적용] 강조 패널 — 원클릭 확인 → 내려받기 → 검토 → admin 적용",
+                   "AI 연동(메뉴 12) — 클로드 · GPT · 제미나이 · 그록 · 기본 꺼짐 · 키 서버 보관 · 오른쪽 확장 봇창 · 클라이언트 AI 도우미(서버 경유)",
+                   "정책 — 질문만 전송 · 점검 데이터 비전송 · 분당 20회 · 모든 질의 이용 이력 기록 · 점검 엔진은 netguard 차단 유지",
+                   "전체 소스 최적화 — pyflakes/bandit 0 · 자체 SAST 0건 · 게이트 12/12 · GitHub v7.0.1 번들"]),
+    },
+    "7.0.2": {
+        "spec_hist": SPEC_HIST_ROW_702, "ver_hist": VER_HIST_ROW_702,
+        "spec_sections": [("6-1.", SPEC_6_0_4), ("11-4.", SPEC_11_3_702)],
+        "spec_heading_edits": [], "api_rows": [],
+        "caption_fixes": [("그림 6-0-3. (v7.0) AI", "그림 6-0-7. (v7.0) AI"), ("그림 6-0-3-1. (v7.0)", "그림 6-0-8. (v7.0)")],
+        "manual_server": [("4. 대시보드", MANUAL_SERVER_SEC_702, 2)], "manual_server_after": [],
+        "manual_client": [], "guide": [("3. 클라이언트 설치", GUIDE_SEC_702, 2)],
+        "slide": None,
+    },
+}
+
+
 # ------------------------------------------------------------------ main
-def update_spec(src: Path, dst: Path) -> None:
+def _save(doc_or_prs, dst: Path) -> None:
+    """임시 파일에 쓴 뒤 바꿔 넣는다 — 원본과 같은 이름으로 갱신해도 안전."""
+    tmp = dst.with_name(dst.stem + ".tmp" + dst.suffix)
+    doc_or_prs.save(str(tmp))
+    tmp.replace(dst)
+
+
+def _already(doc, items) -> bool:
+    """끼우려는 절의 제목이 문서에 이미 있으면 True — 같은 버전으로 두 번 실행해도 절이 중복되지 않게."""
+    for kind, val in items:
+        if kind == "h":
+            return _find_par(doc, val) is not None
+    return False
+
+
+def _before(doc, heading_prefix: str):
+    """제목 문단 바로 앞 문단 — 그 뒤에 끼우면 제목 '앞' 에 들어간다.
+    앞 요소가 표 · 그림 틀처럼 문단이 아니면(v7.0.1 에서는 제목 자신을 돌려줘 새 절이 제목 '뒤' 로 들어갔다)
+    가까운 본문 문단의 서식을 본뜬 빈 문단을 제목 앞에 하나 만들어 기준으로 쓴다."""
+    from docx.text.paragraph import Paragraph
+    p = _find_par(doc, heading_prefix)
+    if p is None:
+        return None
+    prev = p._p.getprevious()
+    if prev is not None and prev.tag.endswith("}p"):
+        return Paragraph(prev, p._parent)
+    blank = __import__("docx.oxml", fromlist=["OxmlElement"]).OxmlElement("w:p")
+    ppr = _body_ppr(prev) if prev is not None else None
+    if ppr is not None:
+        blank.append(ppr)
+    p._p.addprevious(blank)
+    return Paragraph(blank, p._parent)
+
+
+def _block_len(items) -> int:
+    """_insert_after 가 만드는 본문 요소 수(제목 1 · 문단 1 · 그림은 그림+캡션 2)."""
+    n = 0
+    for kind, val in items:
+        n += 2 if (kind == "img" and Path(val[0]).is_file()) else (0 if kind == "img" else 1)
+    return n
+
+
+def _repair_order(doc, sections) -> int:
+    """이전 판에서 기준 제목 '뒤' 로 잘못 들어간 절을 기준 제목 '앞' 으로 옮긴다(이미 바르면 그대로)."""
+    moved = 0
+    for sec in sections:
+        prefix, items = sec[0], sec[1]
+        title = next((v for k, v in items if k == "h"), None)
+        if title is None:
+            continue
+        hp, ap = _find_par(doc, title), _find_par(doc, prefix)
+        if hp is None or ap is None or hp._p.getprevious() is not ap._p:
+            continue
+        block, el = [], hp._p
+        for _ in range(_block_len(items)):
+            if el is None:
+                break
+            block.append(el)
+            el = el.getnext()
+        for b in block:
+            ap._p.addprevious(b)
+        _restyle(doc, block, items, None)
+        moved += 1
+    return moved
+
+
+def _earlier(v_to: str, key: str) -> list:
+    """v_to 보다 앞선 판들의 절 목록 — 순서 바로잡기에 쓴다."""
+    def tup(v):
+        return tuple(int(x) for x in v.split("."))
+    out = []
+    for ver, rel in RELEASES.items():
+        if tup(ver) < tup(v_to):
+            out += rel.get(key, [])
+    return out
+
+
+def _ver_pairs(v_from: str, v_to: str):
+    mf, mt = ".".join(v_from.split(".")[:2]), ".".join(v_to.split(".")[:2])
+    pairs = [(f"v{v_from}", f"v{v_to}"), (f"Version {v_from}", f"Version {v_to}"), (f"(Ver. {v_from})", f"(Ver. {v_to})"), (v_from, v_to)]
+    if mf != mt:
+        pairs.append((f"v{mf}", f"v{mt}"))
+    return pairs
+
+
+def update_spec(src: Path, dst: Path, v_from: str, v_to: str, rel: dict) -> None:
     from docx import Document
     d = Document(str(src))
-    n = _replace_everywhere(d, [("v6.9.0", "v7.0.1"), ("Version 6.9.0", "Version 7.0.1"), ("(Ver. 6.9.0)", "(Ver. 7.0.1)")], body_limit=22)
-    p601 = _find_par(d, "6-0-1.")
-    if p601 is not None:
-        n += _replace_in_par(p601, "메뉴 11개)", "메뉴 11개 → v7.0 12개: AI 연동 추가)")
+    n = _replace_everywhere(d, _ver_pairs(v_from, v_to)[:3], body_limit=22)      # 표지 · 머리글 · 바닥글만(본문 표의 이전 버전 이력은 그대로)
+    for prefix, old, new in rel.get("spec_heading_edits", []):
+        ph = _find_par(d, prefix)
+        if ph is not None:
+            n += _replace_in_par(ph, old, new)
+    for p_ in d.paragraphs:                                                      # 겹치던 그림 번호 바로잡기
+        for a_, b_ in rel.get("caption_fixes", []):
+            n += _replace_in_par(p_, a_, b_)
+    fixed = _repair_order(d, _earlier(v_to, "spec_sections"))
     h2 = _style(d, "Heading 2")
-    # 문서 버전 이력 · 부록 D
     for t in d.tables:
         hdr = [c.text.strip() for c in t.rows[0].cells]
-        if hdr[:3] == ["버전", "일자", "내용"]:
-            _add_table_row(t, SPEC_HIST_ROW)
-        elif hdr[:4] == ["버전", "일자", "핵심 변경", "검증 수치"]:
-            _add_table_row(t, VER_HIST_ROW)
+        if hdr[:3] == ["버전", "일자", "내용"] and rel.get("spec_hist"):
+            _add_table_row(t, rel["spec_hist"])
+        elif hdr[:4] == ["버전", "일자", "핵심 변경", "검증 수치"] and rel.get("ver_hist"):
+            _add_table_row(t, rel["ver_hist"])
         elif hdr[:1] == ["요청"] and any("ping" in r.cells[0].text for r in t.rows):
-            _add_table_row(t, ("GET /api/v1/ai/status (v7.0)", "-", "allowed · provider · providers[{id,name,model}] (키는 내려가지 않음)", "토큰 · 승인 상태"))
-            _add_table_row(t, ("POST /api/v1/ai/chat (v7.0)", "q · history[…] · provider · user", "ok · answer · provider · model · ms (서버가 제공사에 대신 질의 · 서버 '클라이언트 허용' 시만 · audit)", "토큰 · 승인 상태"))
-    # 4-9 : 4-8 절의 마지막 문단 뒤(= '5. 점검 엔진' 제목 앞)
-    p5 = _find_par(d, "5. 점검 엔진")
-    prev = p5._p.getprevious()
-    from docx.text.paragraph import Paragraph
-    anchor = Paragraph(prev, p5._parent) if prev is not None and prev.tag.endswith("}p") else _find_par(d, "4-8.")
-    _insert_after(d, anchor, SPEC_4_9, h2)
-    # 5-9 : '6. 기능 정의' 앞
-    p6 = _find_par(d, "6. 기능 정의")
-    prev = p6._p.getprevious()
-    anchor = Paragraph(prev, p6._parent) if prev is not None and prev.tag.endswith("}p") else p6
-    _insert_after(d, anchor, SPEC_5_X, h2)
-    # 6-0-3 : 6-1 제목 앞
-    p61 = _find_par(d, "6-1.")
-    prev = p61._p.getprevious()
-    anchor = Paragraph(prev, p61._parent) if prev is not None and prev.tag.endswith("}p") else p61
-    _insert_after(d, anchor, SPEC_6_0_3, h2)
-    # 11-3 : 11-4 앞
-    p114 = _find_par(d, "11-4.")
-    prev = p114._p.getprevious()
-    anchor = Paragraph(prev, p114._parent) if prev is not None and prev.tag.endswith("}p") else p114
-    _insert_after(d, anchor, SPEC_11_3, h2)
-    d.save(str(dst))
-    print(f"  정의서 갱신: {dst.name} (문자열 {n}곳)")
+            for row in rel.get("api_rows", []):
+                _add_table_row(t, row)
+    for prefix, items in rel.get("spec_sections", []):
+        if _already(d, items):
+            print(f"   (이미 있음 · 건너뜀) {items[0][1][:30]}")
+            continue
+        anchor = _before(d, prefix)
+        if anchor is None:
+            print(f"   [경고] 정의서 기준 제목 없음: {prefix}")
+            continue
+        _insert_after(d, anchor, items, h2)
+    _save(d, dst)
+    print(f"  정의서 갱신: {dst.name} (문자열 {n}곳 · 절 {len(rel.get('spec_sections', []))}개 · 순서 바로잡음 {fixed}개)")
 
 
-def _bump_manual(src: Path, dst: Path, sections, extra_after=None) -> None:
+def _bump_manual(src: Path, dst: Path, v_from: str, v_to: str, sections, extra_after=None, earlier=()) -> None:
     from docx import Document
-    from docx.text.paragraph import Paragraph
     d = Document(str(src))
-    n = _replace_everywhere(d, [("v6.9.0", "v7.0.1"), ("6.9.0", "7.0.1"), ("v6.9", "v7.0"), ("(Ver. 6.9.0)", "(Ver. 7.0.1)")])   # 매뉴얼은 전부(설치 파일 이름 포함)
+    n = _replace_everywhere(d, _ver_pairs(v_from, v_to))                         # 매뉴얼은 전부(설치 파일 이름 포함)
+    fixed = _repair_order(d, earlier)
     h1 = _style(d, "Heading 1")
     h2 = _style(d, "Heading 2") or h1
-    for anchor_text, items, style in sections:
-        p = _find_par(d, anchor_text)
-        if p is None:
-            print(f"   [경고] 기준 문단 없음: {anchor_text}")
+    for prefix, items, level in sections:
+        if _already(d, items):
+            print(f"   (이미 있음 · 건너뜀) {items[0][1][:30]}")
             continue
-        prev = p._p.getprevious()
-        anchor = Paragraph(prev, p._parent) if (prev is not None and prev.tag.endswith("}p")) else p
-        _insert_after(d, anchor, items, h1 if style == 1 else h2)
-    if extra_after:
-        for anchor_text, item in extra_after:
-            p = _find_par(d, anchor_text)
-            if p is not None:
-                _insert_after(d, p, [item], h2)
-    d.save(str(dst))
-    print(f"  매뉴얼 갱신: {dst.name} (문자열 {n}곳)")
+        anchor = _before(d, prefix)
+        if anchor is None:
+            print(f"   [경고] 기준 제목 없음: {prefix}")
+            continue
+        _insert_after(d, anchor, items, h1 if level == 1 else h2)
+    for anchor_text, item in (extra_after or []):
+        p = _find_par(d, anchor_text, heading_only=False)
+        if p is not None:
+            _insert_after(d, p, [item], h2)
+    _save(d, dst)
+    print(f"  매뉴얼 갱신: {dst.name} (문자열 {n}곳 · 절 {len(sections)}개 · 순서 바로잡음 {fixed}개)")
 
 
-def update_pptx(src: Path, dst: Path, add_slide: bool) -> None:
+def update_pptx(src: Path, dst: Path, v_from: str, v_to: str, slide) -> None:
     from pptx import Presentation
     from pptx.util import Pt, Emu
     prs = Presentation(str(src))
     n = 0
+    pairs = _ver_pairs(v_from, v_to)
     for s in prs.slides:
+        if any(sh.has_text_frame and "무엇이 달라졌나" in sh.text_frame.text for sh in s.shapes):
+            continue                                        # 특정 버전의 변경 요약 슬라이드 — 그 버전 표기를 그대로 둔다
         for sh in s.shapes:
             if sh.has_text_frame:
                 for p in sh.text_frame.paragraphs:
                     for r in p.runs:
-                        for a, b in (("v6.9.0", "v7.0.1"), ("6.9.0", "7.0.1"), ("v6.9", "v7.0")):
+                        for a, b in pairs:
                             if a in r.text:
                                 r.text = r.text.replace(a, b)
                                 n += 1
-    if add_slide:
+                                break
+    if slide:
+        title, lines = slide
         layout = prs.slide_layouts[6] if len(prs.slide_layouts) > 6 else prs.slide_layouts[-1]
         s = prs.slides.add_slide(layout)
         W, H = prs.slide_width, prs.slide_height
         tb = s.shapes.add_textbox(Emu(int(W * 0.06)), Emu(int(H * 0.08)), Emu(int(W * 0.88)), Emu(int(H * 0.14)))
-        tf = tb.text_frame
-        tf.text = "v7.0.1 파이널 — 무엇이 달라졌나"
-        tf.paragraphs[0].runs[0].font.size = Pt(30)
-        tf.paragraphs[0].runs[0].font.bold = True
+        tb.text_frame.text = title
+        tb.text_frame.paragraphs[0].runs[0].font.size = Pt(30)
+        tb.text_frame.paragraphs[0].runs[0].font.bold = True
         body = s.shapes.add_textbox(Emu(int(W * 0.06)), Emu(int(H * 0.25)), Emu(int(W * 0.88)), Emu(int(H * 0.65)))
         bf = body.text_frame
         bf.word_wrap = True
-        lines = ["엔진 속도 +41% (58,108 → 82,212 줄/초) — 리터럴 str.find 프리필터 · 결과 동일(G3·G4)",
-                 "오탐 차단 — 컴파일 타임 상수식 · 파일 수준 상수(static final · 모듈 상수 · const) 판정 · 회귀 코퍼스 3종 추가(G9 10개)",
-                 "[⟳ 최신 지표 확인·적용] 강조 패널 — 원클릭 확인 → 내려받기 → 검토 → admin 적용",
-                 "AI 연동(메뉴 12) — 클로드 · GPT · 제미나이 · 그록 · 기본 꺼짐 · 키 서버 보관 · 오른쪽 확장 봇창 · 클라이언트 AI 도우미(서버 경유)",
-                 "정책 — 질문만 전송 · 점검 데이터 비전송 · 분당 20회 · 모든 질의 이용 이력 기록 · 점검 엔진은 netguard 차단 유지",
-                 "전체 소스 최적화 — pyflakes/bandit 0 · 자체 SAST 0건 · 게이트 12/12 · GitHub v7.0.1 번들"]
         for i, ln in enumerate(lines):
             p = bf.paragraphs[0] if i == 0 else bf.add_paragraph()
             p.text = "•  " + ln
             p.runs[0].font.size = Pt(16)
             p.space_after = Pt(10)
-    prs.save(str(dst))
-    print(f"  발표자료 갱신: {dst.name} (문자열 {n}곳{' · 슬라이드 +1' if add_slide else ''})")
+    _save(prs, dst)
+    print(f"  발표자료 갱신: {dst.name} (문자열 {n}곳{' · 슬라이드 +1' if slide else ''})")
+
+
+def _retire(src: Path, dst: Path) -> None:
+    """이름이 바뀐 경우에만 옛 파일을 지운다(같은 이름이면 방금 갱신한 파일이므로 그대로)."""
+    if src.resolve() != dst.resolve() and src.is_file():
+        src.unlink()
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--from", dest="v_from", default="6.9.0")
-    ap.add_argument("--to", dest="v_to", default="7.0.1")
+    ap.add_argument("--from", dest="v_from", required=True)
+    ap.add_argument("--to", dest="v_to", required=True)
     a = ap.parse_args()
+    rel = RELEASES.get(a.v_to)
+    if rel is None:
+        print(f"[오류] RELEASES 에 {a.v_to} 내용이 없습니다 — _docs_update.py 에 먼저 추가하세요.")
+        return 2
     mm_from, mm_to = ".".join(a.v_from.split(".")[:2]), ".".join(a.v_to.split(".")[:2])
-    out_dir = ROOT / "산출물"
-    man = ROOT / "매뉴얼"
-    pitch = ROOT / "발표자료"
-    src = out_dir / f"프로그램정의서_v{a.v_from}.docx"
+    out_dir, man, pitch = ROOT / "산출물", ROOT / "매뉴얼", ROOT / "발표자료"
+    src, dst = out_dir / f"프로그램정의서_v{a.v_from}.docx", out_dir / f"프로그램정의서_v{a.v_to}.docx"
     if src.is_file():
-        update_spec(src, out_dir / f"프로그램정의서_v{a.v_to}.docx")
-        src.unlink()
-    m1 = man / f"쉬운_사용설명서_서버_v{mm_from}.docx"
-    if m1.is_file():
-        _bump_manual(m1, man / f"쉬운_사용설명서_서버_v{mm_to}.docx",
-                     [("부록 A.", MANUAL_SERVER_SEC, 1)], [("[프로필 · 룰셋 구성] 에서", MANUAL_SERVER_RULES_P)])
-        m1.unlink()
-    m2 = man / f"쉬운_사용설명서_클라이언트_v{mm_from}.docx"
-    if m2.is_file():
-        _bump_manual(m2, man / f"쉬운_사용설명서_클라이언트_v{mm_to}.docx", [("8. 도움말", MANUAL_CLIENT_SEC, 2)])
-        m2.unlink()
-    m3 = man / f"설치_구동_가이드_v{mm_from}.docx"
-    if m3.is_file():
-        _bump_manual(m3, man / f"설치_구동_가이드_v{mm_to}.docx", [("3. 클라이언트 설치", GUIDE_SEC, 2)])
-        m3.unlink()
-    for old in list(man.glob(f"*_v{mm_from}.pdf")) + list(man.glob(f"*_v{mm_from}.docx")):
-        old.unlink()
+        update_spec(src, dst, a.v_from, a.v_to, rel)
+        _retire(src, dst)
+    else:
+        print(f"   [경고] 원본 없음: {src.name}")
+    for stem, key, after in (("쉬운_사용설명서_서버", "manual_server", rel.get("manual_server_after", [])),
+                             ("쉬운_사용설명서_클라이언트", "manual_client", []),
+                             ("설치_구동_가이드", "guide", [])):
+        sections = rel.get(key, [])
+        src, dst = man / f"{stem}_v{mm_from}.docx", man / f"{stem}_v{mm_to}.docx"
+        if src.is_file():
+            _bump_manual(src, dst, a.v_from, a.v_to, sections, after, _earlier(a.v_to, key))
+            _retire(src, dst)
+        else:
+            print(f"   [경고] 원본 없음: {src.name}")
+    if mm_from != mm_to:                                    # 매뉴얼 이름의 버전이 바뀐 경우에만 옛 PDF 를 치운다(새 PDF 는 다시 변환)
+        for old in man.glob(f"*_v{mm_from}.pdf"):
+            old.unlink()
     for pp in list(pitch.glob(f"*_v{a.v_from}.pptx")):
         new = pitch / pp.name.replace(f"_v{a.v_from}", f"_v{a.v_to}")
-        update_pptx(pp, new, add_slide="해커톤" in pp.name)
-        pp.unlink()
+        update_pptx(pp, new, a.v_from, a.v_to, rel.get("slide") if "해커톤" in pp.name else None)
+        _retire(pp, new)
     for md in list(pitch.glob(f"*_v{a.v_from}.md")) + list(pitch.glob(f"*_v{a.v_from}.docx")):
         new = pitch / md.name.replace(f"_v{a.v_from}", f"_v{a.v_to}")
         if md.suffix == ".md":
@@ -335,9 +548,9 @@ def main() -> int:
             from docx import Document
             d = Document(str(md))
             _replace_everywhere(d, [(a.v_from, a.v_to)])
-            d.save(str(new))
-        md.unlink()
-    print("완료")
+            _save(d, new)
+        _retire(md, new)
+    print("완료 — 매뉴얼 PDF 는 DOCX 에서 다시 변환하세요(soffice --convert-to pdf).")
     return 0
 
 

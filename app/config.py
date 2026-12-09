@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_ORG = "솔리데오"
 APP_NAME = f"[{APP_ORG}] 보안 취약점 자동점검 도구"
-APP_VERSION = "7.0.1"
+APP_VERSION = "7.0.2"
 # v6.0: 서버(웹 서비스) · 클라이언트(데스크톱) 2개 시스템. 공통 엔진은 이 app 패키지.
 SERVER_NAME = f"[{APP_ORG}] 보안 취약점 자동점검 서버"
 CLIENT_NAME = f"[{APP_ORG}] 보안 취약점 점검 클라이언트"

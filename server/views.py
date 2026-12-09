@@ -16,7 +16,7 @@ from .html import (badge, bar_chart, btn, card, conf, csrf, donut, e, form_row, 
                    plain_layout, post_btn, select, sev, status, table)
 from .httpd import HttpError, Request, Response, clear_cookie, router, set_cookie
 
-_OPEN_PATHS = {"/login", "/setup", "/api/v1/ping", "/api/v1/register", "/api/v1/heartbeat", "/api/v1/rules", "/api/v1/scans", "/health"}
+_OPEN_PATHS = {"/login", "/setup", "/recover", "/recover/code", "/recover/reset", "/api/v1/ping", "/api/v1/register", "/api/v1/heartbeat", "/api/v1/rules", "/api/v1/scans", "/health"}
 SEVERITIES = ["높음", "중간", "낮음", "정보"]
 
 
@@ -79,7 +79,7 @@ def login_get(req: Request) -> Response:
         return Response.redirect("/")
     if setup_needed() and _is_local(req):
         return Response.redirect("/setup")
-    return Response.html(_login_page(req.q("msg")))
+    return Response.html(_login_page(req.q("msg"), "ok" if req.q("kind") == "ok" else "warn"))
 
 
 # ------------------------------------------------------------------ 초기 설정 마법사 (v6.1 · 서버 PC 에서만 · 처음 한 번)
@@ -124,7 +124,7 @@ def _setup_page(req: Request, msg: str = "") -> str:
 {form_row("부서", inp("dept", "", placeholder="예: 공공2본부"))}
 {form_row("admin 비밀번호", inp("new1", typ="password", required=True, extra='autofocus'))}
 {form_row("비밀번호 확인", inp("new2", typ="password", required=True))}
-<p class="muted small" style="margin:0 0 12px">9자 이상, 영문·숫자·특수문자 중 2종류 이상. 잊어버리면 서버 PC 의 data_server 폴더를 지우고 다시 시작해야 합니다.</p>
+<p class="muted small" style="margin:0 0 12px">9자 이상, 영문·숫자·특수문자 중 2종류 이상. 잊어버리면 로그인 화면의 [관리자 계정·비밀번호를 잊었나요?] 로 서버 PC 에서 다시 정할 수 있습니다.</p>
 <button class="btn primary wide">설정 완료하고 시작하기</button></form>"""
     return plain_layout("초기 설정", body)
 
@@ -177,12 +177,13 @@ def setup_post(req: Request) -> Response:
     return resp
 
 
-def _login_page(msg: str = "") -> str:
-    m = f'<div class="flash warn">{e(msg)}</div>' if msg else ""
+def _login_page(msg: str = "", kind: str = "warn") -> str:
+    m = f'<div class="flash {e(kind)}">{e(msg)}</div>' if msg else ""
     body = f"""{m}<form method="post" action="/login" class="login-form">
 {form_row("아이디", inp("username", required=True, extra='autofocus'))}
 {form_row("비밀번호", inp("password", typ="password", required=True))}
 <button class="btn primary wide">로그인</button></form>
+<p class="small" style="margin:10px 0 6px"><a href="/recover">관리자 계정·비밀번호를 잊었나요?</a></p>
 <p class="muted small">admin · 관리자 계정으로만 접속할 수 있습니다. 연속 실패 시 계정이 잠깁니다. 모든 접속은 이용 이력에 기록됩니다.</p>"""
     return plain_layout("로그인", body)
 
@@ -198,6 +199,98 @@ def login_post(req: Request) -> Response:
     resp = Response.redirect(nxt)
     set_cookie(resp, "sid", token, int(store.get_setting("session_hours") or 8) * 3600, req.h.use_tls)
     return resp
+
+
+# ------------------------------------------------------------------ 관리자 계정 복구 (v7.0.2 · 서버 PC 에서만 · 1회용 코드 파일)
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]", "::1")
+
+
+def _recover_allowed(req: Request) -> bool:
+    """복구 화면은 서버 PC 자신의 브라우저에서 localhost 주소로 열었을 때만 — 접속 IP 가 루프백이고 Host 머리글도 localhost 여야 한다
+    (다른 이름이 127.0.0.1 로 풀리게 만드는 DNS 재지정 방어). POST 는 같은 출처(Origin)에서 온 것만 받는다(다른 사이트가 대신 보내는 요청 방어)."""
+    if not _is_local(req):
+        return False
+    host = (req.h.headers.get("Host") or "").strip().lower()
+    name = host.rsplit(":", 1)[0] if host.count(":") == 1 or host.startswith("[") else host
+    if name not in _LOCAL_HOSTS:
+        return False
+    if req.method == "POST":
+        origin = (req.h.headers.get("Origin") or "").strip().lower()
+        if origin and origin.split("://", 1)[-1] != host:
+            return False
+    return True
+
+
+def _recover_denied(req: Request) -> Response:
+    port = req.h.server.server_port
+    body = ('<p>관리자 계정 복구는 <b>서버 PC 에서만</b> 할 수 있습니다.</p>'
+            f'<p>서버가 켜져 있는 PC 에서 브라우저 주소창에 <code>http://localhost:{port}/recover</code> 를 입력해 주세요.</p>'
+            '<p class="muted small">저장된 비밀번호는 복원할 수 없는 형태(해시)라서 알려 드릴 수 없고, 서버 PC 를 직접 다룰 수 있는 분이 새 비밀번호로 다시 정하는 방식입니다. '
+            '운영 관리자·조회 계정의 비밀번호는 시스템 관리자가 [계정·권한] 에서 초기화합니다.</p>'
+            '<p><a class="btn ghost" href="/login">로그인 화면으로</a></p>')
+    return Response.html(plain_layout("관리자 계정 복구", body), 403)
+
+
+def _recover_page(req: Request, msg: str = "", kind: str = "warn") -> str:
+    m = f'<div class="flash {e(kind)}">{e(msg)}</div>' if msg else ""
+    pending = auth.recovery_pending()
+    step1 = f"""<h2 class="rec-h">① 복구 코드 만들기</h2>
+<p class="muted small">단추를 누르면 서버가 1회용 복구 코드를 이 PC 의 파일에만 적습니다(화면에는 보이지 않습니다).</p>
+<p class="rec-path"><code>{e(str(config.DATA_DIR / auth.RECOVER_FILE))}</code></p>
+<form method="post" action="/recover/code" class="login-form"><button class="btn {'ghost' if pending else 'primary'} wide">{'복구 코드 다시 만들기' if pending else '복구 코드 만들기'}</button></form>"""
+    if pending:
+        step2 = f"""<h2 class="rec-h">② 파일을 열어 코드 · 아이디 확인 → 새 비밀번호 정하기</h2>
+<p class="muted small">위 경로의 <b>{e(auth.RECOVER_FILE)}</b> 을 메모장으로 열면 복구 코드와 관리자 아이디가 적혀 있습니다. 코드는 {auth.RECOVER_MINUTES}분 동안 · {auth.RECOVER_TRIES}회까지 입력할 수 있습니다.</p>
+<form method="post" action="/recover/reset" class="login-form" autocomplete="off">
+{form_row("복구 코드", inp("code", "", "예: ABCDE-FGHJK", required=True, extra='autofocus autocomplete="off"'))}
+{form_row("관리자 아이디", inp("username", "", "파일에 적힌 아이디 (예: admin)", required=True, extra='autocomplete="off"'))}
+{form_row("새 비밀번호", inp("new1", typ="password", required=True, extra='autocomplete="new-password"'))}
+{form_row("새 비밀번호 확인", inp("new2", typ="password", required=True, extra='autocomplete="new-password"'))}
+<p class="muted small" style="margin:0 0 12px">9자 이상, 영문·숫자·특수문자 중 2종류 이상. 정하면 그 계정의 잠금이 풀리고 열려 있던 로그인은 모두 끊깁니다.</p>
+<button class="btn primary wide">새 비밀번호로 정하기</button></form>"""
+    else:
+        step2 = '<h2 class="rec-h muted">② 새 비밀번호 정하기</h2><p class="muted small">먼저 ① 에서 복구 코드를 만들어 주세요.</p>'
+    body = (m + '<p class="muted" style="margin-top:-8px">저장된 비밀번호는 복원할 수 없어 알려 드릴 수 없습니다. 대신 서버 PC 에서 새 비밀번호로 다시 정합니다. 점검 결과 · 설정 · 이력은 그대로 유지됩니다.</p>'
+            + step1 + step2 + '<p style="margin-top:14px"><a class="btn ghost" href="/login">로그인 화면으로</a></p>')
+    return plain_layout("관리자 계정 복구", body)
+
+
+@router.get("/recover")
+def recover_get(req: Request) -> Response:
+    if setup_needed() and _is_local(req):
+        return Response.redirect("/setup")
+    if not _recover_allowed(req):
+        return _recover_denied(req)
+    return Response.html(_recover_page(req, req.q("msg"), req.q("kind") or "ok"))
+
+
+@router.post("/recover/code")
+def recover_code(req: Request) -> Response:
+    if not _recover_allowed(req):
+        return _recover_denied(req)
+    try:
+        path = auth.issue_recovery_code(req.ip)
+    except OSError as exc:
+        logger.error("server.recover", "복구 코드 파일을 쓰지 못함", exc)
+        return Response.html(_recover_page(req, "복구 코드 파일을 쓰지 못했습니다. 서버 데이터 폴더의 쓰기 권한을 확인해 주세요."), 500)
+    from . import events
+    events.push("auth.recover", "관리자 복구 코드가 발급되었습니다 (서버 PC 에서 요청)", "/audit", "warn")
+    return Response.html(_recover_page(req, f"복구 코드를 만들었습니다. 이 PC 의 파일을 열어 확인하세요: {path}", "ok"))
+
+
+@router.post("/recover/reset")
+def recover_reset(req: Request) -> Response:
+    if not _recover_allowed(req):
+        return _recover_denied(req)
+    n1, n2 = req.form.get("new1", ""), req.form.get("new2", "")
+    if n1 != n2:
+        return Response.html(_recover_page(req, "새 비밀번호 두 칸이 다릅니다."), 400)
+    ok, msg = auth.recover_admin(req.f("code"), req.f("username"), n1, req.ip)
+    if not ok:
+        return Response.html(_recover_page(req, msg), 400)
+    from . import events
+    events.push("auth.recover", f"관리자 계정 {msg} 의 비밀번호가 복구 절차로 다시 정해졌습니다", "/audit", "warn")
+    return Response.redirect("/login?msg=" + _q(f"관리자 계정 '{msg}' 의 비밀번호를 새로 정했습니다. 새 비밀번호로 로그인하세요.") + "&kind=ok")
 
 
 @router.post("/logout")

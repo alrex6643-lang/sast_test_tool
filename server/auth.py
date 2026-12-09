@@ -19,7 +19,7 @@ import secrets
 import sqlite3
 from typing import Dict, Optional, Tuple
 
-from app import logger
+from app import config, logger
 from . import store
 
 ROLES = ("admin", "manager", "viewer")
@@ -264,6 +264,96 @@ def touch_client(client_id: int, ip: str, info: Optional[Dict[str, str]] = None)
                      " user_name=COALESCE(?, user_name), host=COALESCE(?, host), os=COALESCE(?, os), dept=COALESCE(?, dept) WHERE id=?",
                      (store.now(), ip[:64], (info.get("app_version") or None), (info.get("rules_version") or None),
                       (info.get("user_name") or None), (info.get("host") or None), (info.get("os") or None), (info.get("dept") or None), client_id))
+
+
+# ------------------------------------------------------------------ 관리자 계정 복구 (v7.0.2)
+# 비밀번호는 해시(PBKDF2)로만 저장하므로 '찾기' 는 불가능하다 → 서버 PC 를 직접 다룰 수 있는 사람만 '재설정' 할 수 있게 한다.
+#   ① 서버 PC 의 브라우저(localhost)에서 [복구 코드 만들기] → 서버가 1회용 코드를 data_server\관리자복구코드.txt 에만 적는다(화면·로그에 안 보임)
+#   ② 그 파일을 열어 코드와 관리자 아이디를 확인 → 화면에 코드 · 아이디 · 새 비밀번호 입력
+#   ③ 코드는 10분 · 5회까지 · 한 번 쓰면 폐기. 성공하면 잠금 해제 · 그 계정의 모든 세션 종료 · 이용 이력 기록.
+RECOVER_FILE = "관리자복구코드.txt"
+RECOVER_MINUTES = 10
+RECOVER_TRIES = 5
+_RECOVER_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"        # 헷갈리는 글자(I·O·0·1) 제외 · 32자 → 10자리 = 2^50
+
+
+def admin_accounts() -> list:
+    """역할이 admin 인 계정(비활성 포함) — 복구 대상."""
+    with store.connect() as conn:
+        return list(conn.execute("SELECT id, username, name, active FROM users WHERE role='admin' ORDER BY id"))
+
+
+def _norm_code(code: str) -> str:
+    return "".join(ch for ch in str(code or "").upper() if ch.isalnum())
+
+
+def clear_recovery() -> None:
+    for k in ("recover_hash", "recover_expires", "recover_tries"):
+        store.set_setting(k, "")
+    try:
+        (config.DATA_DIR / RECOVER_FILE).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.quiet("server.auth.recover.unlink", exc)
+
+
+def issue_recovery_code(ip: str = "") -> str:
+    """1회용 복구 코드를 만들어 서버 데이터 폴더의 파일에만 적는다. 돌려주는 값은 파일 경로(코드는 돌려주지 않는다)."""
+    raw = "".join(secrets.choice(_RECOVER_ALPHABET) for _ in range(10))
+    code = raw[:5] + "-" + raw[5:]
+    expires = (_dt.datetime.now() + _dt.timedelta(minutes=RECOVER_MINUTES)).strftime("%Y-%m-%d %H:%M:%S")
+    store.set_setting("recover_hash", _sha(raw))
+    store.set_setting("recover_expires", expires)
+    store.set_setting("recover_tries", "0")
+    ids = ", ".join(f"{u['username']}{'' if u['active'] else '(비활성)'}" for u in admin_accounts()) or "(관리자 계정 없음)"
+    path = config.DATA_DIR / RECOVER_FILE
+    path.write_text(f"[솔리데오] 보안 취약점 자동점검 서버 — 관리자 계정 복구\n\n"
+                    f"  복구 코드     : {code}\n"
+                    f"  관리자 아이디 : {ids}\n"
+                    f"  유효 시간     : {expires} 까지 ({RECOVER_MINUTES}분 · {RECOVER_TRIES}회까지 입력 가능 · 한 번 쓰면 폐기)\n\n"
+                    "서버 PC 의 브라우저 복구 화면에 위 코드와 아이디, 새 비밀번호를 입력하세요.\n"
+                    "직접 요청하지 않았는데 이 파일이 생겼다면 누군가 서버 PC 에서 복구를 시도한 것입니다 — 이용 이력을 확인하세요.\n"
+                    "이 파일은 복구가 끝나면 자동으로 지워집니다.\n", encoding="utf-8")
+    store.audit("system", "server", "관리자 복구 코드 발급", detail=f"{RECOVER_MINUTES}분 유효", ip=ip)
+    return str(path)
+
+
+def recovery_pending() -> bool:
+    exp = store.get_setting("recover_expires", "")
+    return bool(store.get_setting("recover_hash", "")) and bool(exp) and exp > store.now()
+
+
+def recover_admin(code: str, username: str, new_pw: str, ip: str = "") -> Tuple[bool, str]:
+    """복구 코드가 맞으면 그 관리자 계정의 비밀번호를 새로 정한다. (성공 여부, 안내 문구)."""
+    want = store.get_setting("recover_hash", "")
+    exp = store.get_setting("recover_expires", "")
+    if not want or not exp:
+        return False, "복구 코드를 먼저 만들어 주세요."
+    if exp <= store.now():
+        clear_recovery()
+        return False, "복구 코드의 유효 시간이 지났습니다. 코드를 다시 만들어 주세요."
+    tries = int(store.get_setting("recover_tries", "0") or 0)
+    if tries >= RECOVER_TRIES:
+        clear_recovery()
+        return False, "복구 코드를 너무 많이 틀렸습니다. 코드를 다시 만들어 주세요."
+    if not hmac.compare_digest(_sha(_norm_code(code)), want):
+        tries += 1
+        store.set_setting("recover_tries", str(tries))
+        store.audit("system", "server", "관리자 복구 실패", detail=f"코드 불일치 {tries}/{RECOVER_TRIES}", ip=ip, ok=False)
+        if tries >= RECOVER_TRIES:
+            clear_recovery()
+            return False, "복구 코드를 너무 많이 틀려 코드를 폐기했습니다. 다시 만들어 주세요."
+        return False, f"복구 코드가 맞지 않습니다. ({tries}/{RECOVER_TRIES}회) 파일의 코드를 다시 확인해 주세요."
+    u = get_user_by_name(username.strip())
+    if u is None or u["role"] != "admin":
+        return False, "그 아이디의 관리자(admin) 계정이 없습니다. 복구 코드 파일에 적힌 관리자 아이디를 입력해 주세요."
+    prob = password_problem(new_pw)
+    if prob:
+        return False, prob
+    set_password(int(u["id"]), new_pw, must_change=False)          # 실패 횟수·잠금 해제 + 그 계정의 세션 모두 종료
+    update_user(int(u["id"]), active=True, unlock=True)
+    clear_recovery()
+    store.audit("system", "server", "관리자 비밀번호 복구(재설정)", target=u["username"], detail="복구 코드 확인 · 세션 전부 종료", ip=ip)
+    return True, u["username"]
 
 
 def ensure_initial_admin() -> Optional[str]:
